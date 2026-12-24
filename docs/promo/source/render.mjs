@@ -75,6 +75,8 @@ export async function openPage(url, width, height) {
   await send("Log.enable");
   await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 700 });
   const ready = new Promise((resolve) => { loaded = resolve; });
+  // 画面の動きの途中を写さないように、動きを減らす設定で開く
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await send("Page.navigate", { url });
   await ready;
   await run("document.fonts.ready.then(() => new Promise((done) => setTimeout(done, 400)))");

@@ -4,6 +4,7 @@
   --line: #2c2c2c;
   --text: #f2f2f2;
   --sub: #a3a3a3;
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -25,37 +26,77 @@ p { margin: 0; }
 ul, dl { margin: 0; padding: 0; list-style: none; }
 :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
-.switch { display: flex; border: 1px solid var(--line); border-radius: 6px; }
+.switch { position: relative; display: flex; border: 1px solid var(--line); border-radius: 6px; }
 .switch button {
-  min-height: 36px; padding: 0 12px; border: 0; border-radius: 5px;
+  position: relative; min-height: 36px; padding: 0 12px; border: 0; border-radius: 5px;
   background: none; color: var(--sub); font: inherit; cursor: pointer;
+  transition: color 0.15s, transform 0.3s var(--spring);
 }
-.switch button:hover { color: var(--text); }
-.switch button[aria-pressed="true"] { background: var(--line); color: var(--text); font-weight: 600; }
+.switch button:hover { color: var(--text); transform: translateY(-1px); }
+.switch button:active { transform: scale(0.9); transition-duration: 0.15s, 0.06s; }
+.switch button[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.thumb {
+  position: absolute; top: 0; bottom: 0; left: 0; border-radius: 5px; background: var(--line);
+  /* 枠の外に出ないよう、行き過ぎない曲線にする */
+  transition: transform 0.3s cubic-bezier(0.2, 0.9, 0.3, 1), width 0.25s ease-out;
+}
 
 #status { padding: 12px 0; color: var(--sub); }
 #status:empty { display: none; }
-#content[aria-busy="true"] { opacity: 0.6; }
+#content { transition: opacity 0.15s; }
+/* すぐ終わる読み込みでは、ちらつかせない */
+#content[aria-busy="true"] { opacity: 0.6; transition-delay: 0.12s; }
 
 .headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 12px; }
 .headline strong { font-size: 32px; line-height: 1.3; font-weight: 600; }
-.rows li { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 12px; padding: 6px 0; }
+.rows li { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 12px; padding: 6px 8px; }
 .rows .name { flex: 1 1 130px; }
 .rows .value { min-width: 64px; text-align: right; }
 .sub, .headline span, footer, #readout { color: var(--sub); }
 
-.key { display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 2px; }
+/* 行の下地は、文字の左右に少しはみ出させる。文字の位置は見出しとそろえたままにする */
+.rows li, #totals div {
+  margin: 0 -8px; border-radius: 5px;
+  transition: background-color 0.15s, transform 0.3s var(--spring);
+}
+.rows li[data-key] { cursor: pointer; }
+.rows li.active { background: var(--line); }
+.rows li.fixed { outline: 1px solid var(--sub); outline-offset: -1px; }
+.rows li[data-key]:active { transform: scale(0.98); transition-duration: 0.15s, 0.06s; }
+
+.key {
+  display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 2px;
+  transition: transform 0.3s var(--spring);
+}
+.active .key { transform: scale(1.4); }
 .key.claude-code { background: #d97757; }
 .key.codex { background: #f2f2f2; }
 .key.antigravity { background: #8f7ee7; }
 
-#chart { position: relative; height: 220px; margin-top: 12px; touch-action: pan-y; }
+#chart { position: relative; height: 220px; margin-top: 12px; touch-action: pan-y; cursor: pointer; }
 #chart svg { display: block; }
 #chart text { fill: var(--sub); font-size: 12px; }
 #chart .grid { stroke: var(--line); }
-#chart .cursor { stroke: var(--sub); }
-#chart polyline { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-#chart circle { stroke: var(--background); stroke-width: 2; }
+#chart .cursor { stroke: var(--sub); opacity: 0; transition: transform 0.12s ease-out, opacity 0.15s; }
+#chart.reading .cursor { opacity: 1; }
+#chart polyline {
+  fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round;
+  transition: stroke-width 0.2s, opacity 0.2s;
+}
+#chart.focused polyline { opacity: 0.3; }
+#chart.focused polyline.active { stroke-width: 3.5; opacity: 1; }
+#chart .mark { transition: transform 0.12s ease-out; }
+#chart circle { stroke: var(--background); stroke-width: 2; transition: transform 0.3s var(--spring); }
+#chart.reading circle { transform: scale(1.3); }
+#chart.pinned circle { transform: scale(1.6); }
+#chart .ring { stroke: none; }
+.drawing polyline { animation: draw 0.7s ease-out; }
+.drawing .mark { animation: appear 0.25s 0.5s backwards; }
+@keyframes draw {
+  from { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  to { stroke-dasharray: 1; stroke-dashoffset: 0; }
+}
+@keyframes appear { from { opacity: 0; } }
 #chart polyline.claude-code { stroke: #d97757; }
 #chart polyline.codex { stroke: #f2f2f2; }
 #chart polyline.antigravity { stroke: #8f7ee7; }
@@ -65,12 +106,13 @@ ul, dl { margin: 0; padding: 0; list-style: none; }
 #readout { display: flex; flex-wrap: wrap; gap: 0 16px; min-height: 23px; }
 #readout strong { color: var(--text); }
 
-#totals div { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; }
-#totals dt { color: var(--sub); }
+#totals div { display: flex; justify-content: space-between; gap: 16px; padding: 4px 8px; }
+#totals dt { color: var(--sub); transition: color 0.15s; }
 #totals dd { margin: 0; text-align: right; }
 
 #kinds-bar { display: flex; gap: 2px; height: 16px; margin: 12px 0 8px; }
-#kinds-bar span { flex-basis: 0; }
+#kinds-bar span { flex-basis: 0; cursor: pointer; transition: transform 0.3s var(--spring); }
+#kinds-bar .active { transform: scaleY(1.6); }
 /* 種類には色を割り当てず、文字色の濃さで分ける。隣どうしの差が大きくなる順 */
 .kind { background: var(--text); }
 .kind.cache_read { opacity: 0.45; }
@@ -78,11 +120,31 @@ ul, dl { margin: 0; padding: 0; list-style: none; }
 .kind.thinking { opacity: 0.36; }
 .kind.other_output { opacity: 0.62; }
 
-table { width: 100%; margin-top: 12px; border-collapse: collapse; }
-th, td { padding: 6px 0 6px 10px; border-top: 1px solid var(--line); text-align: right; vertical-align: top; }
+table { width: calc(100% + 16px); margin: 12px -8px 0; border-spacing: 0; }
+th, td { position: relative; padding: 7px 0 6px 10px; text-align: right; vertical-align: top; }
+/* 載せたときの下地は左右にはみ出させ、線は見出しの幅にそろえる */
+th::before, td::before {
+  content: ""; position: absolute; top: 0; right: 0; left: 0; border-top: 1px solid var(--line);
+}
 th { color: var(--sub); font-weight: 400; white-space: nowrap; }
-th:first-child { padding-left: 0; text-align: left; }
+th:first-child { padding-left: 8px; text-align: left; }
+th:last-child, td:last-child { padding-right: 8px; }
+th:first-child::before, td:first-child::before { left: 8px; }
+th:last-child::before, td:last-child::before { right: 8px; }
+tbody th, tbody td { transition: background-color 0.15s; }
+tbody th:first-child { border-radius: 5px 0 0 5px; }
+tbody td:last-child { border-radius: 0 5px 5px 0; }
 td { white-space: nowrap; }
 td.money { white-space: normal; word-break: keep-all; }
 tbody th { color: var(--text); white-space: normal; overflow-wrap: anywhere; }
 footer { padding-top: 16px; font-size: 12px; overflow-wrap: anywhere; }
+
+/* 指で触る端末では、触った後に下地が残らないようにする */
+@media (hover: hover) {
+  .rows li:hover, #totals div:hover, tbody tr:hover > * { background: var(--line); }
+  #totals div:hover dt { color: var(--text); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  .switch button, .rows li, .key { transform: none !important; }
+}
