@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="design" content="seihin">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Claude Code と Codex のトークン使用量と金額の目安を、1つの画面で見る Windows 用のツール。">
+<title>トークン使用量</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M0 0h16v16H0z'/%3E%3Cpath d='M2 9h3v5H2zM6.5 5h3v9h-3zM11 2h3v12h-3z' style='fill:white'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:light;--y:#d97757;--k:#161616;--w:#fffdf6;--g:#5d5d5d;
+  --num:Bahnschrift,"Yu Gothic UI",sans-serif;--e:cubic-bezier(.2,.8,.2,1);--spring:cubic-bezier(.3,1.6,.5,1)}
+*,::before,::after{box-sizing:border-box}*{min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:3.5rem}
+body{margin:0;background:var(--w);color:var(--k);font:500 1.05rem/1.9 "Yu Gothic Medium","Yu Gothic",Meiryo,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Yu Gothic",Meiryo,sans-serif;font-weight:700;margin:0;line-height:1.2;word-break:auto-phrase}
+h1{font-size:clamp(2.2rem,10vw,9rem)}
+h2{font-size:clamp(2.3rem,5.2vw,5.4rem)}
+p{margin:0}ul{list-style:none;margin:0;padding:0}
+a{color:inherit;text-underline-offset:.3em}
+button{font:inherit;color:inherit;cursor:pointer;border-radius:0}
+:focus-visible{outline:3px solid var(--k);outline-offset:4px}
+.dark :focus-visible{outline-color:var(--y)}
+.wrap{max-width:84rem;margin:auto;padding:0 clamp(1.2rem,4vw,3.5rem)}
+.no{font:700 1.3rem/1 var(--num);display:block;margin-bottom:1.2rem}
+.copy p{font-size:clamp(1.05rem,1.5vw,1.35rem);font-weight:700;line-height:1.9;margin-top:1.8rem;max-width:27rem}
+.copy .try{font-size:.95rem;margin-top:1.4rem;display:flex;gap:.6rem;align-items:center}
+.try::before{content:"";width:.9rem;height:.9rem;background:currentColor;border-radius:50%;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{scale:.45}}
+.txt{background:none;border:0;padding:0;font-weight:700;text-decoration:underline;text-underline-offset:.3em}
+
+/* 上の帯 */
+#sub{position:fixed;inset:0 0 auto;z-index:9;background:var(--w);display:flex;align-items:center;gap:1.6rem;padding:.7rem clamp(1.2rem,4vw,3.5rem);border-bottom:3px solid var(--k)}
+#sub b{font:700 1.25rem/1 var(--num);margin-right:auto}
+#sub span{display:flex;gap:1.5rem}
+#sub a{text-decoration:none;font-size:.95rem;font-weight:700}
+#sub span a{background:linear-gradient(var(--k) 0 0) 0 100%/0 3px no-repeat;transition:background-size .25s var(--e)}
+#sub span a:hover{background-size:100% 3px}
+#sub .cta{background:var(--k);color:var(--y);padding:.3rem 1.1rem;transition:scale .2s var(--spring)}
+#sub .cta:hover{scale:1.08}
+
+/* 冒頭 */
+.hero{min-height:100vh;background:var(--y);position:relative;overflow:hidden;display:grid;align-content:end;padding:8rem 0 4.5rem}
+.hero .top{position:absolute;left:0;right:0;top:4.6rem;font-size:.9rem;font-weight:700}
+.kicker{font:700 1.5rem/1 var(--num);margin-bottom:1.2rem}
+.lead{font-size:clamp(1.05rem,1.6vw,1.4rem);font-weight:700;max-width:35rem;margin-top:2rem}
+.ch{display:inline-block;animation:rise .85s var(--e) both;animation-delay:calc(var(--n)*55ms + .15s);transition:translate .25s var(--spring)}
+.ch:hover{translate:0 -.12em}
+@keyframes rise{from{transform:translateY(105%) rotate(8deg);opacity:0}}
+.sheet{position:absolute;width:var(--sz);aspect-ratio:3/4;background:var(--w);border:0;clip-path:polygon(0 0,76% 0,100% 18%,100% 100%,0 100%);padding:calc(var(--sz)*.3) calc(var(--sz)*.14) 0;
+  transform:translate3d(calc(var(--mx,0)*var(--d)*1px),calc(var(--my,0)*var(--d)*1px),0) rotate(var(--r));
+  transition:transform .6s var(--e),scale .3s var(--spring);animation:float var(--t,6s) ease-in-out infinite alternate}
+.sheet:hover{scale:1.12}
+.sheet.spin{animation:spin .7s var(--e)}
+.sheet i{display:block;height:calc(var(--sz)*.06);margin-bottom:calc(var(--sz)*.1);background:var(--k)}
+.sheet i:nth-child(2){width:70%}.sheet i:nth-child(3){width:86%}.sheet i:nth-child(4){width:48%}
+@keyframes float{to{translate:0 -22px}}
+@keyframes spin{to{rotate:360deg}}
+
+/* 流れる帯 */
+.mq{background:var(--k);color:var(--y);display:flex;overflow:hidden;padding:1.1rem 0;white-space:nowrap}
+.mq div{flex:none;display:flex;gap:3rem;padding-right:3rem;animation:mq 24s linear infinite;font:700 clamp(1.5rem,3.4vw,2.8rem)/1.3 "Yu Gothic",Meiryo,sans-serif}
+.mq:hover div{animation-play-state:paused}
+@keyframes mq{to{transform:translateX(-100%)}}
+
+/* 場面 */
+.scene{min-height:92vh;display:grid;grid-template-columns:1fr 1fr;gap:5vw;align-items:center;padding:6rem clamp(1.2rem,4vw,3.5rem);max-width:90rem;margin:auto}
+.band{background:var(--k);color:var(--w)}.band.yel{background:var(--y);color:var(--k)}
+.stage{position:relative}
+
+/* 1 合計 */
+.memos{display:grid;gap:1.5rem}
+.memo{display:flex;align-items:center;gap:1.1rem;width:100%;min-height:4.6rem;text-align:left;border:0;background:var(--y);padding:.6rem 1.6rem;border-radius:3rem;
+  transform:translate(var(--sx),var(--sy)) rotate(var(--r));transition:transform .6s var(--spring),border-radius .5s var(--e)}
+.memo:hover:not(.saved){transform:translate(var(--sx),var(--sy)) rotate(0deg) scale(1.05)}
+.memo.saved{border-radius:0;transform:none;cursor:default}
+.memo::before{content:"";flex:none;width:1.3rem;aspect-ratio:3/4;background:var(--k);clip-path:polygon(0 0,66% 0,100% 26%,100% 100%,0 100%);scale:0;transition:scale .4s var(--spring) .15s}
+.memo.saved::before{scale:1}
+.memo b{font-size:clamp(1.05rem,1.7vw,1.6rem);line-height:1.4;white-space:nowrap}
+.memo code{margin-left:auto;font:.9rem Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .4s .2s}
+.memo.saved code{opacity:1}
+.count{margin-top:1.4rem;font-weight:700;display:flex;gap:1.4rem;flex-wrap:wrap;align-items:center}
+
+/* 2 推移 */
+.chips{display:flex;flex-wrap:wrap;gap:.7rem;margin-bottom:1.2rem}
+.chips button{background:none;border:2px solid var(--w);color:var(--w);padding:.25rem 1.2rem;font-weight:700;border-radius:3rem;transition:background .15s,color .15s,scale .2s var(--spring)}
+.chips button:hover{scale:1.08}
+.chips button[aria-pressed=true]{background:var(--y);border-color:var(--y);color:var(--k)}
+.res{margin-top:1.6rem}
+.res li{padding:.85rem 1.4rem;border-top:1px solid #5a5a5a;font-weight:700;font-size:clamp(1rem,1.6vw,1.4rem);display:flex;gap:1rem;align-items:center;transition:opacity .4s,background .4s,color .4s,transform .4s var(--spring)}
+.res li:hover{transform:translateX(10px)}
+.res.has li{opacity:.28}
+.res.has li.hit{opacity:1;background:var(--y);color:var(--k);border-color:transparent;transform:scale(1.05);transform-origin:0 50%}
+.res em{margin-left:auto;font-style:normal;font-size:.85rem;opacity:0;transition:opacity .3s .2s}
+.res.has .hit em{opacity:1}
+
+/* 3 保存 */
+.guard{height:22rem}
+.vault{position:absolute;right:0;top:4%;height:92%;aspect-ratio:3/4;background:var(--k);clip-path:polygon(0 0,76% 0,100% 18%,100% 100%,0 100%);transition:scale .3s var(--spring)}
+.pill{position:absolute;left:0;top:52%;border:0;background:var(--y);padding:.7rem 1.4rem;font-weight:700;font-size:clamp(1rem,1.5vw,1.3rem);border-radius:3rem;white-space:nowrap;transform:rotate(-3deg);transition:transform .3s var(--spring)}
+.pill:hover{transform:rotate(3deg) scale(1.08)}
+.stamp{position:absolute;right:5%;top:30%;color:var(--y);border:5px solid var(--y);padding:.2rem 1rem;font-weight:700;font-size:clamp(1.2rem,2.2vw,2rem);transform:rotate(-8deg);opacity:0}
+.guard.done .stamp{opacity:1}
+.guard.run .pill{animation:reject 1.7s var(--e) both}
+.guard.run .stamp{animation:stamp .5s var(--e) .65s both}
+.guard.run .vault{animation:bump .4s var(--e) .55s}
+@keyframes reject{0%{transform:rotate(-3deg)}34%{transform:translateX(62%)}44%{transform:translateX(48%) rotate(-7deg)}54%{transform:translateX(54%) rotate(5deg)}100%{transform:rotate(-3deg)}}
+@keyframes stamp{from{transform:scale(2.6) rotate(-8deg);opacity:0}to{opacity:1}}
+@keyframes bump{50%{translate:10px 0}}
+
+/* 4 期間 */
+.card{background:var(--w);padding:2rem 2.2rem;min-height:11rem;clip-path:polygon(0 0,88% 0,100% 22%,100% 100%,0 100%);transition:background .3s,color .3s}
+.card small{font:.9rem Consolas,monospace;display:block;margin-bottom:.8rem}
+.card p{font-weight:700;font-size:clamp(1.3rem,2.4vw,2.1rem);line-height:1.5}
+.card p.flip{animation:flip .35s var(--e)}
+@keyframes flip{from{opacity:0;translate:0 14px}}
+[data-v="3"] .card{background:#e6dfc0;color:var(--g)}
+.tl{position:relative;height:4px;background:var(--k);margin:3.6rem 1.6rem 0}
+.tl button{position:absolute;top:50%;width:44px;height:44px;margin:-22px;border-radius:50%;border:0;background:none;display:grid;place-items:center}
+.tl button::before{content:"";width:16px;height:16px;border-radius:50%;background:var(--k);transition:scale .25s var(--spring)}
+.tl button:hover::before{scale:1.7}
+.tl button:nth-of-type(2){left:50%}.tl button:nth-of-type(3){left:100%}
+.tl button span{position:absolute;top:3.1rem;font:700 1rem/1 var(--num);white-space:nowrap}
+.knob{position:absolute;top:50%;left:0;width:44px;height:44px;margin:-22px;border-radius:50%;background:var(--w);border:7px solid var(--k);pointer-events:none;transition:left .55s var(--spring)}
+[data-v="2"] .knob{left:50%}[data-v="3"] .knob{left:100%}
+.undo{margin-top:4.8rem;min-height:3.2rem;font-weight:700;display:flex;align-items:center;gap:1rem}
+.undo button{background:var(--k);color:var(--y);border:0;font-weight:700;padding:.5rem 1.6rem;transition:scale .2s var(--spring)}
+.undo button:hover{scale:1.06}
+
+/* 大きな文字の面 */
+.big{padding:8rem 0 9rem;overflow:hidden}
+.big .glyph{font:700 clamp(9rem,34vw,32rem)/.85 var(--num);color:var(--y);white-space:nowrap;margin:0 0 2rem;max-width:none;translate:calc(var(--gx,0)*-5vw) 0;transition:translate .5s var(--e)}
+.glyph span{display:inline-block;transition:translate .3s var(--spring),rotate .3s var(--spring)}
+.glyph span:hover{translate:0 -6%;rotate:-4deg}
+.big p{font-size:clamp(1.05rem,1.5vw,1.35rem);font-weight:700;margin-top:1.8rem;max-width:30rem}
+
+/* 3つの特長 */
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:1.6rem;padding:8rem 0}
+.tile{background:var(--y);padding:2rem 2rem 2.4rem;min-height:21rem;transform:perspective(800px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .25s var(--e),background .2s,color .2s}
+.tile:hover{background:var(--k);color:var(--y)}
+.tile b{font:700 5rem/1 var(--num);display:block;transition:scale .3s var(--spring);transform-origin:0 50%}
+.tile:hover b{scale:1.25}
+.tile h3{font-size:2rem;margin:5rem 0 .6rem}
+.tile p{font-weight:700;line-height:1.8}
+
+/* 最後 */
+.end{padding:9rem 0 10rem;text-align:center}
+.end p{font-weight:700;margin-top:1.8rem}
+.btn{background:var(--k);color:var(--y);border:0;font-weight:700;font-size:1.3rem;padding:1.1rem 2.8rem;margin-top:2.6rem;translate:var(--bx,0) var(--by,0);transition:translate .25s var(--e),scale .15s}
+.btn:active{scale:.94}
+.bit{position:fixed;width:18px;height:24px;background:var(--w);pointer-events:none;z-index:8;clip-path:polygon(0 0,70% 0,100% 24%,100% 100%,0 100%);animation:burst 1s var(--e) forwards}
+@keyframes burst{to{transform:translate(var(--vx),var(--vy)) rotate(var(--vr));opacity:0}}
+footer{padding:1.4rem 0;font-size:.9rem}
+
+@media(max-width:860px){
+  #sub span{display:none}
+  .scene{grid-template-columns:minmax(0,1fr);gap:2.4rem;min-height:0;padding-block:4.5rem}
+  .memo code{display:none}.tiles{grid-template-columns:minmax(0,1fr);padding:5rem 0}.tile{min-height:0}.tile h3{margin-top:2.5rem}
+  .guard{height:16rem}}
+@media(prefers-reduced-motion:reduce){
+  *,::before,::after{animation:none!important;transition:none!important}
+  html{scroll-behavior:auto}}
+</style>
+<style>
+/* 触った手ごたえ（ひな形に足した分）：載せると持ち上がり、押すと沈み、離すと跳ね返る */
+button,.tile,.glyph span{touch-action:manipulation}
+.memo{transition:transform .6s var(--spring),border-radius .5s var(--e),scale .4s var(--spring)}
+.pill{transition:transform .3s var(--spring),scale .4s var(--spring)}
+.tile{transition:transform .25s var(--e),background .2s,color .2s,scale .4s var(--spring)}
+.btn{transition:translate .25s var(--e),scale .4s var(--spring)}
+.txt,.card,.mq span,#film{transition:scale .35s var(--spring),rotate .35s var(--spring)}
+.tl button span{transition:translate .3s var(--spring)}
+#plot circle{transition:r .25s var(--spring)}
+#sum,#claude-now,#codex-now{display:inline-block}
+.glyph span{cursor:pointer;user-select:none}
+@media(hover:hover){
+  .memo:hover:not(.saved)::before{scale:.7}
+  .txt:hover{scale:1.08}
+  .mq span:hover{scale:1.14;rotate:-3deg}
+  #plot:hover circle{r:10px}
+  .vault:hover{scale:1.05}
+  .card:hover{scale:1.03}
+  .tl button:hover span{translate:0 5px}
+  .btn:hover{scale:1.06}
+  #film:hover{scale:1.02}}
+.memo:not(.saved):active,.chips button:active,.pill:active,.txt:active,#sub .cta:active,.btn:active{scale:.9;transition-duration:.08s}
+.sheet:active{scale:.94;transition-duration:.08s}
+.tile:active,.card:active{scale:.96;transition-duration:.08s}
+.tl button:active::before{scale:1.1;transition-duration:.08s}
+</style>
+</head>
+<body style="word-break:auto-phrase">
+<nav id="sub" aria-label="ページ内の移動"><b>トークン使用量</b><span><a href="#s1">合計</a><a href="#s2">推移</a><a href="#s3">保存</a><a href="#s4">期間</a><a href="#movie">動画</a></span><a class="cta" href="#end">使うには</a></nav>
+
+<header class="hero" id="hero">
+  <button class="sheet" tabindex="-1" aria-hidden="true" style="right:3%;top:14%;--sz:15vw;--r:9deg;--d:34;--t:6s"><i></i><i></i><i></i><i></i></button>
+  <button class="sheet" tabindex="-1" aria-hidden="true" style="right:22%;top:10%;--sz:9vw;--r:-11deg;--d:-20;--t:7.5s"><i></i><i></i><i></i><i></i></button>
+  <button class="sheet" tabindex="-1" aria-hidden="true" style="right:5%;top:58%;--sz:7vw;--r:-5deg;--d:52;--t:5s"><i></i><i></i><i></i><i></i></button>
+  <button class="sheet" tabindex="-1" aria-hidden="true" style="right:45%;top:8%;--sz:5vw;--r:15deg;--d:-36;--t:8s"><i></i><i></i><i></i><i></i></button>
+  <div class="wrap" style="width:100%">
+    <p class="kicker">AI のトークン使用量</p>
+    <h1 data-split>どれだけ、<br>使いましたか。</h1>
+    <p class="lead">Claude Code と Codex が処理したトークン（AI が読み書きする文字を数える単位）と、金額の目安を、1つの画面で見るツールです。</p>
+  </div>
+</header>
+
+<div class="mq" aria-hidden="true">
+  <div><span>Claude Code</span><span>Codex</span><span>処理トークン</span><span>金額の目安</span><span>セッション</span><span>モデル別</span><span>時間別</span><span>種類別</span></div>
+  <div><span>Claude Code</span><span>Codex</span><span>処理トークン</span><span>金額の目安</span><span>セッション</span><span>モデル別</span><span>時間別</span><span>種類別</span></div>
+  <div><span>Claude Code</span><span>Codex</span><span>処理トークン</span><span>金額の目安</span><span>セッション</span><span>モデル別</span><span>時間別</span><span>種類別</span></div>
+</div>
+
+<main>
+<section class="scene" id="s1" style="column-gap:min(5vw,6rem)">
+  <div class="copy"><span class="no">01</span><h2>モデル別に、<br>足し合わせる。</h2><p>PC に残っている Claude Code と Codex の記録を読み、処理したトークンを数えます。</p><p class="try">札を押すと、合計に足されます</p></div>
+  <div class="stage">
+    <div class="memos"></div>
+    <p class="kicker" style="margin:2.4rem 0 0" aria-live="polite"><span id="sum"></span> トークン</p>
+    <p class="count"><span id="added"></span><button type="button" class="txt" id="all">まとめて足す</button><button type="button" class="txt" id="reset" hidden>最初に戻す</button><small>数字は見本です</small></p>
+  </div>
+</section>
+
+<div class="band"><section class="scene dark" id="s2" style="column-gap:min(5vw,6rem)">
+  <div class="copy"><span class="no">02</span><h2>いつ、<br>使ったか。</h2><p>24時間は1時間ごと、それより長い期間は1日ごとに、ツール別の線で見せます。</p><p class="try">時刻を選ぶか、グラフをなぞって試せます</p></div>
+  <div class="stage">
+    <div class="chips" role="group" aria-label="見る時刻"><button type="button">10時</button><button type="button">14時</button><button type="button">15時</button><button type="button">18時</button></div>
+    <p class="kicker" id="when"></p>
+    <div id="plot" role="slider" tabindex="0" aria-label="グラフの時刻" aria-valuemin="0" aria-valuemax="23" style="touch-action:pan-y;cursor:crosshair">
+      <svg width="100%" height="280" style="display:block" font-size="13" font-weight="700" fill="#c4c4c4" aria-hidden="true">
+        <g stroke="#5a5a5a"><line data-y="0"/><line data-y="5000000"/><line data-y="10000000"/></g>
+        <g text-anchor="end"><text data-y="0">0</text><text data-y="5000000">500万</text><text data-y="10000000">1000万</text></g>
+        <g text-anchor="middle"><text data-x="4">0時</text><text data-x="10">6時</text><text data-x="16">12時</text><text data-x="22">18時</text></g>
+        <line id="hair" stroke="#c4c4c4"/>
+        <g fill="none" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path id="claude" stroke="var(--y)"/><path id="codex" stroke="var(--w)"/></g>
+        <g font-size="15" fill="var(--w)"><text id="claude-name">Claude Code</text><text id="codex-name">Codex</text></g>
+        <g stroke="var(--k)" stroke-width="2"><circle id="claude-dot" r="7" fill="var(--y)"/><circle id="codex-dot" r="7" fill="var(--w)"/></g>
+      </svg>
+    </div>
+    <ul class="res" aria-live="polite"><li><svg width="28" height="4" aria-hidden="true"><path d="M0 2h28" stroke="var(--y)" stroke-width="4"/></svg>Claude Code<span id="claude-now" style="margin-left:auto"></span></li><li><svg width="28" height="4" aria-hidden="true"><path d="M0 2h28" stroke="var(--w)" stroke-width="4"/></svg>Codex<span id="codex-now" style="margin-left:auto"></span></li></ul>
+    <p class="count"><small>数字は見本です</small></p>
+  </div>
+</section></div>
+
+<section class="scene" id="s3" style="column-gap:min(5vw,6rem)">
+  <div class="copy"><span class="no">03</span><h2>会話の中身は、<br>残さない。</h2><p>残すのは、トークン数、モデル名、時刻など、数えるのに要るものだけ。会話の本文とフォルダ名は保存しません。外部とも通信しません。</p><p class="try">札を押して、保存を試せます</p></div>
+  <div class="stage guard" id="guard"><div class="vault" aria-hidden="true"><p style="position:absolute;left:12%;bottom:8%;color:var(--w);font-weight:700">トークン数<br>モデル名<br>時刻</p></div><button type="button" class="pill" aria-describedby="stamp">会話の本文</button><p class="stamp" id="stamp" style="top:22%">保存しません</p></div>
+</section>
+
+<div class="band yel"><section class="scene" id="s4" style="column-gap:min(5vw,6rem)">
+  <div class="copy"><span class="no">04</span><h2>昔の分も、<br>残しておく。</h2><p>Claude Code の記録は、既定では30日で消えます。読み取った数字は手元に残るので、消えた後も見られます。</p><p class="try">期間の点を押すと、数字が変わります</p></div>
+  <div class="stage">
+    <div class="card" aria-live="polite"><p></p><p></p><p></p></div>
+    <div class="tl" role="group" aria-label="見る期間"><button type="button"><span>24時間</span></button><button type="button" style="left:33.33%"><span>7日</span></button><button type="button" style="left:66.67%"><span>30日</span></button><button type="button" style="left:100%"><span>全期間</span></button><i class="knob" aria-hidden="true"></i></div>
+    <p class="undo"><span id="from"></span><small>数字は見本です</small></p>
+  </div>
+</section></div>
+
+<section class="big band dark" id="big"><div class="wrap">
+  <p class="glyph" aria-hidden="true"><span>≈</span><span>$</span></p>
+  <h2>請求額ではなく、<br>目安。</h2>
+  <p>金額は、API の定価に換算した目安です。定額プランの請求額ではありません。キャッシュ（前に読んだ内容の使い回し）による節約の目安も出します。</p>
+</div></section>
+
+<section class="wrap"><div class="tiles">
+  <div class="tile"><b>1件</b><h3>重ねて数えない</h3><p>1回の応答が何行かに分かれて記録されていても、1件にまとめて数えます。</p></div>
+  <div class="tile"><b>60秒</b><h3>見ている間は更新</h3><p>画面を見ている間だけ、60秒ごとに新しい記録を読みます。</p></div>
+  <div class="tile"><b>0個</b><h3>追加は要らない</h3><p>Python 3.11 以降のほかに入れるものはありません。<span style="white-space:nowrap">起動.bat を</span>ダブルクリックすると、ブラウザで開きます。</p></div>
+</div></section>
+
+<div class="band"><section class="scene dark" id="movie" style="column-gap:min(5vw,6rem)">
+  <div class="copy"><span class="no">05</span><h2>24秒で、<br>見わたす。</h2><p>本物の画面を、見本の数字で動かしました。</p><p class="try">再生を押すと始まります。音は出ません</p></div>
+  <div class="stage"><video id="film" controls playsinline preload="metadata" width="1080" height="1080" style="display:block;width:100%;height:auto" aria-label="紹介動画（24秒、音なし）" poster="{{poster}}" src="{{video}}"></video></div>
+</section></div>
+
+<section class="end band yel" id="end"><div class="wrap">
+  <h2>だれでも、<br>使えます。</h2>
+  <p>Windows 用。MIT ライセンスです。<br><a href="https://github.com/rei2452/token-usage-tool" style="color:inherit">GitHub の token-usage-tool</a> から入手できます。</p>
+  <p>Codex は公開されているソースをもとに作り、実物の記録ではまだ確かめていません。<br>Claude Code の数字は、記録に残る応答の分だけなので、実際より少なく出ます。<br>Antigravity は未対応です。</p>
+  <button class="btn" type="button" id="go">最初から見る</button>
+</div></section>
+</main>
+<footer><div class="wrap">使用量と金額の数字は、架空の記録から作った見本です。</div></footer>
+
+<script type="application/json" id="data">{{data}}</script>
+<script>
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const R=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const D=JSON.parse($('#data').textContent),num=n=>n.toLocaleString('ja-JP');
+
+// 見出しを1文字ずつに分ける（開いたときに順に現れ、載せると跳ねる）
+$$('[data-split]').forEach(h=>{let n=0;h.setAttribute('aria-label',h.textContent);
+  [...h.childNodes].forEach(c=>{if(c.nodeType!==3)return;const f=document.createDocumentFragment();
+    [...c.textContent].forEach(ch=>{if(!ch.trim()){f.append(ch);return}
+      const s=document.createElement('span');s.className='ch';s.setAttribute('aria-hidden','true');s.style.setProperty('--n',n++);s.textContent=ch;f.append(s)});
+    c.replaceWith(f)})});
+
+// 触った手ごたえ：弾ませる、紙を散らす。動きを減らす設定では何もしない
+const play=(e,frames,ms=380)=>{if(!R)e.animate(frames,{duration:ms,easing:'cubic-bezier(.2,.8,.2,1)'})};
+const pop=(e,to=1.16)=>play(e,[{scale:1},{scale:to,offset:.35},{scale:.97,offset:.7},{scale:1}]);
+function burst(x,y,n,far,color){if(R)return;
+  for(let i=0;i<n;i++){const d=document.createElement('i'),a=Math.PI*2*i/n,l=far*(.7+Math.random()*.8);d.className='bit';
+    d.style.left=x+'px';d.style.top=y+'px';d.style.setProperty('background','var('+color+')');
+    d.style.setProperty('--vx',Math.cos(a)*l+'px');d.style.setProperty('--vy',Math.sin(a)*l-far*.4+'px');d.style.setProperty('--vr',(Math.random()*540-270)+'deg');
+    document.body.append(d);setTimeout(()=>d.remove(),1050)}}
+document.addEventListener('touchstart',()=>{},{passive:true}); // iPhone で、押している間の見た目を出すため
+
+// 1 合計：札を押すと、そのモデルの分が足される
+const tilt=[['2%','-1.4deg'],['-2%','1.2deg'],['3%','-1.2deg'],['-1%','1.4deg'],['2%','-1.2deg']]; // 大きく傾けると、広い画面で札どうしがくっつく
+const memos=D.models.map(([model,tokens],i)=>{const m=document.createElement('button'),b=document.createElement('b'),c=document.createElement('code');
+  m.type='button';m.className='memo';m.dataset.tokens=tokens;m.setAttribute('aria-pressed','false');b.textContent=model;c.textContent=num(tokens);
+  m.style.setProperty('--sx',tilt[i][0]);m.style.setProperty('--sy','0');m.style.setProperty('--r',tilt[i][1]);
+  m.append(b,c);m.addEventListener('click',()=>add(m));$('.memos').append(m);return m});
+function count(){const on=memos.filter(m=>m.classList.contains('saved')),n=on.length;
+  $('#sum').textContent=num(on.reduce((sum,m)=>sum+Number(m.dataset.tokens),0));
+  $('#added').textContent=n===memos.length?'24時間の合計です':n?n+'モデルの合計':'まだ足していません';
+  $('#all').hidden=n===memos.length;$('#reset').hidden=n===0}
+function add(m){if(m.classList.contains('saved'))return;m.classList.add('saved');m.setAttribute('aria-pressed','true');count();
+  const b=m.getBoundingClientRect();burst(b.left+36,b.top+b.height/2,8,70,'--k');pop($('#sum'))}
+$('#all').addEventListener('click',()=>{memos.filter(m=>!m.classList.contains('saved')).forEach((m,i)=>setTimeout(()=>add(m),R?0:i*160));
+  setTimeout(()=>$('#reset').focus(),R?0:860)});
+$('#reset').addEventListener('click',()=>{memos.forEach(m=>{m.classList.remove('saved');m.setAttribute('aria-pressed','false')});count();pop($('#sum'),.9);$('#all').focus()});
+count();
+
+// 2 推移：時刻を選ぶか、グラフをなぞると、その時間の数字が出る
+const plot=$('#plot'),H=280,LEFT=60,HEAD=14,FOOT=30,MOST=12500000,LAST=D.hours.length-1;
+const X=i=>LEFT+i*(plot.clientWidth-LEFT-8)/LAST,Y=v=>HEAD+(H-HEAD-FOOT)*(1-v/MOST);
+const put=(e,o)=>{for(const k in o)e.setAttribute(k,o[k])};
+let now=D.hours.findLastIndex(h=>h.at==='14時');
+function pick(i){const before=now;now=Math.max(0,Math.min(LAST,i));const h=D.hours[now],x=X(now),when=h.day+' '+h.at+'台';
+  put($('#hair'),{x1:x,x2:x,y1:HEAD,y2:Y(0)});
+  ['claude','codex'].forEach(k=>{put($('#'+k+'-dot'),{cx:x,cy:Y(h[k])});$('#'+k+'-now').textContent=num(h[k])});
+  $('#when').textContent=when;put(plot,{'aria-valuenow':now,'aria-valuetext':when});
+  $$('.chips button').forEach(b=>b.setAttribute('aria-pressed',b.textContent===h.at));
+  if(now!==before)['claude','codex'].forEach(k=>{play($('#'+k+'-dot'),[{r:'7px'},{r:'14px',offset:.35},{r:'7px'}]);pop($('#'+k+'-now'),1.1)})}
+function draw(){
+  $$('#plot line[data-y]').forEach(e=>put(e,{x1:LEFT,x2:plot.clientWidth,y1:Y(e.dataset.y),y2:Y(e.dataset.y)}));
+  $$('#plot text[data-y]').forEach(e=>put(e,{x:LEFT-10,y:Y(e.dataset.y)+5}));
+  $$('#plot text[data-x]').forEach(e=>put(e,{x:X(e.dataset.x),y:H-6}));
+  ['claude','codex'].forEach(k=>put($('#'+k),{d:'M'+D.hours.map((h,i)=>X(i).toFixed(1)+' '+Y(h[k]).toFixed(1)).join('L')}));
+  put($('#claude-name'),{x:X(1)+12,y:Y(D.hours[1].claude)+4});put($('#codex-name'),{x:X(2)+12,y:Y(D.hours[2].codex)+4});
+  pick(now)}
+const near=e=>Math.round((e.clientX-plot.getBoundingClientRect().left-LEFT)/(X(1)-X(0)));
+['pointerdown','pointermove'].forEach(t=>plot.addEventListener(t,e=>pick(near(e))));
+plot.addEventListener('keydown',e=>{const to={ArrowLeft:now-1,ArrowDown:now-1,ArrowRight:now+1,ArrowUp:now+1,Home:0,End:LAST}[e.key];
+  if(to===undefined)return;e.preventDefault();pick(to)});
+$$('.chips button').forEach(b=>b.addEventListener('click',()=>pick(D.hours.findLastIndex(h=>h.at===b.textContent))));
+new ResizeObserver(draw).observe(plot);
+
+// 3 保存：札を押すと、はね返される
+const guard=$('#guard');let hit;
+$('.pill').addEventListener('click',()=>{guard.classList.remove('run');void guard.offsetWidth;guard.classList.add('run','done');
+  clearTimeout(hit);hit=setTimeout(()=>{const v=$('.vault').getBoundingClientRect(),q=$('.pill').getBoundingClientRect();burst(v.left,q.top+q.height/2,10,90,'--y')},560)});
+
+// 4 期間：点を押すと、その期間の数字に変わる
+const points=$$('.tl button');
+function term(i){const t=D.terms[i],text=[num(t.tokens)+' トークン',num(t.sessions)+' セッション','金額の目安 $'+t.cost];
+  $$('.card p').forEach((p,k)=>{p.textContent=text[k];p.classList.remove('flip');void p.offsetWidth;p.classList.add('flip')});
+  $('#from').textContent=t.from+'から';$('.knob').style.left=points[i].style.left||'0%';
+  points.forEach((b,k)=>b.setAttribute('aria-pressed',k===i))}
+points.forEach((b,i)=>b.addEventListener('click',()=>{term(i);pop($('.knob'),1.35);pop($('.card'),1.04)}));
+term(0);
+
+// 動画：埋め込んだままの形では再生できないブラウザがあるので、開いたときに読み替える
+const film=$('#film'),bytes=Uint8Array.from(atob(film.getAttribute('src').split(',')[1]),c=>c.charCodeAt(0));
+film.src=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
+
+if(!R){
+  // 冒頭：ポインターに合わせて紙が動く。押すと回る
+  const hero=$('#hero');
+  hero.addEventListener('pointermove',e=>{hero.style.setProperty('--mx',(e.clientX/innerWidth-.5).toFixed(3));hero.style.setProperty('--my',(e.clientY/innerHeight-.5).toFixed(3))});
+  $$('.sheet').forEach(s=>{s.addEventListener('click',()=>{s.classList.remove('spin');void s.offsetWidth;s.classList.add('spin');
+      const b=s.getBoundingClientRect();burst(b.left+b.width/2,b.top+b.height/2,10,b.width*.7+40,'--k')});
+    s.addEventListener('animationend',e=>{if(e.animationName==='spin')s.classList.remove('spin')})});
+  // 大きな文字：ポインターの左右に合わせて動く
+  const big=$('#big');
+  big.addEventListener('pointermove',e=>big.style.setProperty('--gx',(e.clientX/innerWidth-.5).toFixed(3)));
+  // 大きな文字は、押すと1回転する
+  $$('.glyph span').forEach(g=>g.addEventListener('click',()=>play(g,[{rotate:'0deg',scale:1},{scale:.8,offset:.3},{rotate:'360deg',scale:1}],700)));
+  // 特長：ポインターに合わせて傾く。押すと数字が揺れる
+  $$('.tile').forEach(t=>{
+    t.addEventListener('click',()=>play(t.querySelector('b'),[{rotate:'0deg'},{rotate:'-7deg'},{rotate:'5deg'},{rotate:'-2deg'},{rotate:'0deg'}],480));
+    t.addEventListener('pointermove',e=>{const r=t.getBoundingClientRect();t.style.setProperty('--rx',((e.clientY-r.top)/r.height-.5)*-10+'deg');t.style.setProperty('--ry',((e.clientX-r.left)/r.width-.5)*12+'deg')});
+    t.addEventListener('pointerleave',()=>{t.style.setProperty('--rx','0deg');t.style.setProperty('--ry','0deg')})});
+  // ボタン：ポインターに少し引き寄せられる
+  const go=$('#go');
+  go.addEventListener('pointermove',e=>{const r=go.getBoundingClientRect();go.style.setProperty('--bx',(e.clientX-r.left-r.width/2)*.25+'px');go.style.setProperty('--by',(e.clientY-r.top-r.height/2)*.35+'px')});
+  go.addEventListener('pointerleave',()=>{go.style.setProperty('--bx','0px');go.style.setProperty('--by','0px')});
+}
+// 押すと紙が飛び、先頭へ戻る
+$('#go').addEventListener('click',e=>{const b=e.currentTarget.getBoundingClientRect();
+  burst(b.left+b.width/2,b.top+b.height/2,16,200,'--w');
+  setTimeout(()=>scrollTo({top:0,behavior:R?'auto':'smooth'}),R?0:450)});
+</script>
+</body>
+</html>

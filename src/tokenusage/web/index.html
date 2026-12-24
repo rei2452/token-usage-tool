@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>トークン使用量</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>トークン使用量</h1>
+    <div class="switch" id="periods" role="group" aria-label="期間">
+      <button type="button" data-value="24h" aria-pressed="true">24時間</button>
+      <button type="button" data-value="7d" aria-pressed="false">7日</button>
+      <button type="button" data-value="30d" aria-pressed="false">30日</button>
+      <button type="button" data-value="all" aria-pressed="false">全期間</button>
+    </div>
+  </header>
+  <p id="status" role="status">記録を読み込んでいます。初回は数秒かかります。</p>
+  <div id="content" hidden>
+    <section aria-labelledby="overview-title">
+      <h2 id="overview-title">処理トークン</h2>
+      <p class="headline"><strong id="total-tokens"></strong><span id="total-sessions"></span></p>
+      <ul id="tools" class="rows"></ul>
+    </section>
+    <section aria-labelledby="trend-title">
+      <h2 id="trend-title">ツール別の推移</h2>
+      <div id="chart" tabindex="0" role="group" aria-label="推移のグラフ。左右の矢印キーで各点の値を読めます"></div>
+      <p id="readout" aria-live="polite"></p>
+    </section>
+    <section aria-labelledby="totals-title">
+      <h2 id="totals-title">合計</h2>
+      <dl id="totals"></dl>
+    </section>
+    <section aria-labelledby="kinds-title">
+      <h2 id="kinds-title">種類別</h2>
+      <div id="kinds-bar" aria-hidden="true"></div>
+      <ul id="kinds" class="rows"></ul>
+    </section>
+    <section aria-labelledby="detail-title">
+      <div class="section-head">
+        <h2 id="detail-title">内訳</h2>
+        <div class="switch" id="details" role="group" aria-label="内訳の分け方">
+          <button type="button" data-value="models" aria-pressed="true">モデル</button>
+          <button type="button" data-value="times" aria-pressed="false">時間</button>
+        </div>
+      </div>
+      <table>
+        <thead><tr><th scope="col" id="detail-name">モデル</th><th scope="col">コスト</th><th scope="col">割合</th><th scope="col">トークン</th></tr></thead>
+        <tbody id="detail-rows"></tbody>
+      </table>
+    </section>
+    <footer>
+      <p id="unpriced" hidden></p>
+      <p id="broken" hidden></p>
+      <p>金額は API の定価に換算した目安です。定額プランの請求額ではありません。割合は処理トークンの割合です。Claude Code は応答の記録だけを数えます。会話の圧縮（長くなった会話の要約）などの分はそこに残らないため、実際の使用量より少なく出ます。</p>
+      <p>Codex は公開ソースをもとに作り、実物の記録ではまだ確かめていません。0.153.0 より前の版の記録と、圧縮された記録（.jsonl.zst）は数えません。標準以外の速さ（Fast、Ultrafast、Flex）も標準の単価で計算するため、使った分の金額は実際とずれます。</p>
+      <p id="updated"></p>
+    </footer>
+  </div>
+</main>
+</body>
+</html>
