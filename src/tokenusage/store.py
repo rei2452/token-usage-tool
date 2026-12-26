@@ -9,7 +9,7 @@ from contextlib import closing
 from dataclasses import astuple, fields
 from pathlib import Path
 
-from tokenusage.records import UsageRecord
+from tokenusage.records import SessionTotal, UsageRecord
 
 # usage の列は UsageRecord の項目と同じ名前、同じ順番にする
 COLUMNS = [item.name for item in fields(UsageRecord)]
@@ -40,6 +40,15 @@ CREATE TABLE IF NOT EXISTS broken (
     position INTEGER NOT NULL,
     PRIMARY KEY (tool, name_hash, position)
 );
+CREATE TABLE IF NOT EXISTS session_totals (
+    tool TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    timestamp_ms INTEGER NOT NULL,
+    tokens INTEGER NOT NULL,
+    cost_usd REAL,
+    PRIMARY KEY (tool, session_id, timestamp_ms)
+);
 """
 
 # 同じ応答が何度来ても、出力が最大の行（同じなら最も早い行）が残る。それも同じなら残りの列の
@@ -67,6 +76,18 @@ WHERE (excluded.output_tokens, -excluded.timestamp_ms, excluded.input_tokens,
        usage.model <> 'unknown', usage.session_id, usage.model)
 """
 
+# 時刻が同じ累計は、読む順番に左右されないよう、トークンの多い方を残す。同じなら金額の大きい方、
+# それも同じなら数え始めた時刻の遅い方とする
+UPSERT_TOTAL = """
+INSERT INTO session_totals VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (tool, session_id, timestamp_ms) DO UPDATE SET
+    start_ms = excluded.start_ms,
+    tokens = excluded.tokens,
+    cost_usd = excluded.cost_usd
+WHERE (excluded.tokens, COALESCE(excluded.cost_usd, -1), excluded.start_ms)
+    > (session_totals.tokens, COALESCE(session_totals.cost_usd, -1), session_totals.start_ms)
+"""
+
 
 class Store:
     """呼び出しごとに接続を開くので、複数のスレッドから使える。"""
@@ -75,10 +96,22 @@ class Store:
         self._path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection:
+            self._reread_for_totals(connection)
             connection.executescript(SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._path, timeout=30)
+
+    @staticmethod
+    def _reread_for_totals(connection: sqlite3.Connection) -> None:
+        """累計の表がない前の版の保存先なら、残っている記録を最初から読み直すようにする。
+
+        使用量は鍵で重複を防ぐので変わらない。表を作るより先に確定し、途中で止まってもやり直せる。
+        """
+        names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+        if "files" in names and "session_totals" not in names:
+            with connection:
+                connection.execute("DELETE FROM files")
 
     @staticmethod
     def file_key(path: Path) -> str:
@@ -96,12 +129,14 @@ class Store:
         records: Iterable[UsageRecord],
         next_offset: int,
         broken: Iterable[tuple[str, int]] = (),
+        totals: Iterable[SessionTotal] = (),
     ) -> None:
-        """1ファイルぶんの使用量、読み終えた位置、壊れた行（ツールと位置）を、まとめて確定する。"""
+        """1ファイルぶんの使用量、読み終えた位置、壊れた行（ツールと位置）、累計を、まとめて確定する。"""
         # 最初から読み直しても、別のフォルダへ移っても同じ行と分かるよう、名前と位置で覚える
         name_hash = self.file_key(Path(path.name))
         with closing(self._connect()) as connection, connection:
             connection.executemany(UPSERT, map(astuple, records))
+            connection.executemany(UPSERT_TOTAL, map(astuple, totals))
             connection.executemany(
                 "INSERT OR IGNORE INTO broken VALUES (?, ?, ?)",
                 [(tool, name_hash, position) for tool, position in broken],
@@ -126,6 +161,15 @@ class Store:
         with closing(self._connect()) as connection:
             value = connection.execute("SELECT MIN(timestamp_ms) FROM usage").fetchone()[0]
             return None if value is None else int(value)
+
+    def session_totals(self, end_ms: int) -> list[SessionTotal]:
+        """end_ms 以前の累計を、時刻の順に返す。"""
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                "SELECT * FROM session_totals WHERE timestamp_ms <= ? ORDER BY timestamp_ms",
+                (end_ms,),
+            )
+            return [SessionTotal(*row) for row in cursor]
 
     def records(self, start_ms: int, end_ms: int) -> Iterator[UsageRecord]:
         """start_ms 以上 end_ms 以下の使用量を、時刻の順に返す。"""

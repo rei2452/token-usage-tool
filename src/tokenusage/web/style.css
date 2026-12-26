@@ -109,6 +109,7 @@ ul, dl { margin: 0; padding: 0; list-style: none; }
 #totals div { display: flex; justify-content: space-between; gap: 16px; padding: 4px 8px; }
 #totals dt { color: var(--sub); transition: color 0.15s; }
 #totals dd { margin: 0; text-align: right; }
+#unrecorded { margin: 8px 0 0; font-size: 12px; }
 
 #kinds-bar { display: flex; gap: 2px; height: 16px; margin: 12px 0 8px; }
 #kinds-bar span { flex-basis: 0; cursor: pointer; transition: transform 0.3s var(--spring); }

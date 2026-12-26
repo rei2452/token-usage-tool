@@ -11,19 +11,12 @@ from typing import Any
 from unittest import mock
 
 import support
-from support import ROOT, append, claude_row, dump, write
+from support import ROOT, append, claude_row, dump, ms, total_row, write
 from tokenusage.store import Store
 
 sys.path.insert(0, str(ROOT / "tools"))
 
 import verify_real_data
-
-
-def total_row(**changes: Any) -> dict[str, Any]:
-    """セッションの累計の行。"""
-    usage = dict.fromkeys(verify_real_data.TOTAL_FIELDS, 1)
-    row = {"type": "cost-state", "sessionId": "session-1", "totalCostUSD": 0.5}
-    return row | {"modelUsage": {"claude-opus-5-6": usage}} | changes
 
 
 class VerifyRealDataTest(support.TempDirTestCase):
@@ -52,12 +45,13 @@ class VerifyRealDataTest(support.TempDirTestCase):
             total_row(totalCostUSD=None),
             total_row(totalCostUSD="?"),
             total_row(sessionId=[]),
+            total_row(startTime=10**20),
         ]
         append(self.log, dump(total_row(), *odd, {"type": "other", "timestamp": 5}))
         code, output = self.run_tool()
         self.assertEqual(code, 0, output)
         self.assertEqual(output.count(": 一致"), 4)  # 4つの期間
-        self.assertIn("読めない累計の行: 5 件", output)
+        self.assertIn("読めない累計の行: 6 件", output)
 
     def test_unreadable_responses_fail_even_if_both_sides_skip_them(self) -> None:
         append(self.log, b'{"type": "assistant", broken\n')
@@ -80,3 +74,55 @@ class VerifyRealDataTest(support.TempDirTestCase):
             code, output = self.run_tool()
         self.assertEqual(code, 1, output)
         self.assertEqual(output.count(": 不一致"), 8)  # 4つの期間の合計と、その内訳
+
+    def test_unrecorded_usage_is_compared(self) -> None:
+        append(self.log, dump(total_row(100, 1.5)))
+        code, output = self.run_tool()
+        self.assertEqual(code, 0, output)
+        self.assertIn("目安は検算と同じ {'tokens': 80,", output)  # 応答は 5 トークンが4つ
+        self.assertIn("'compared_share': 1.0", output)
+        self.assertIn("最初の区間で応答の行の方が多いセッション: 0", output)
+        self.assertIn("数え始めた時刻が途中で変わったセッション: 0", output)
+        with mock.patch.object(Store, "session_totals", return_value=[]):
+            code, output = self.run_tool()
+        self.assertEqual(code, 1, output)
+        self.assertIn("目安は検算と違う", output)
+
+    def test_totals_that_start_late_or_restart_are_compared(self) -> None:
+        now = datetime.now(UTC)
+
+        def response(hours: int) -> dict[str, Any]:  # 5 トークン
+            at = f"{now - timedelta(hours=hours):%Y-%m-%dT%H:%M:%SZ}"
+            return claude_row(f"msg_{hours}", at=at, output_tokens=5)
+
+        def total(tokens: int, start: int) -> dict[str, Any]:
+            return total_row(tokens, startTime=ms(now - timedelta(hours=start)))
+
+        cases = {
+            # 最初の累計は数え始める前にあり、最後の累計で数え始めた時刻が変わる。
+            # 6時間前と5時間前の応答は比べない：3 + (47 - 5) + (10 - 5)
+            "restart": (
+                [
+                    response(6),
+                    total(3, 4),
+                    response(5),
+                    response(3),
+                    total(50, 4),
+                    response(2),
+                    total(60, 1),
+                ],
+                ("'tokens': 50,", "'compared_share': 0.5,", "変わったセッション: 1"),
+            ),
+            # 同じ時刻の累計は、数え始めた時刻の遅い方を使う：50 - 5
+            "same time": (
+                [response(3), response(1), total(50, 4), total(50, 2)],
+                ("'tokens': 45,", "'compared_share': 0.5,", "変わったセッション: 0"),
+            ),
+        }
+        for name, (rows, expected) in cases.items():
+            with self.subTest(name):
+                write(self.log, dump(*rows))
+                code, output = self.run_tool()
+                self.assertEqual(code, 0, output)
+                for text in expected:
+                    self.assertIn(text, output)

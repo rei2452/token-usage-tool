@@ -34,6 +34,7 @@
     <section aria-labelledby="totals-title">
       <h2 id="totals-title">合計</h2>
       <dl id="totals"></dl>
+      <p id="unrecorded" class="sub" hidden></p>
     </section>
     <section aria-labelledby="kinds-title">
       <h2 id="kinds-title">種類別</h2>
@@ -56,7 +57,7 @@
     <footer>
       <p id="unpriced" hidden></p>
       <p id="broken" hidden></p>
-      <p>金額は API の定価に換算した目安です。定額プランの請求額ではありません。割合は処理トークンの割合です。Claude Code は応答の記録だけを数えます。会話の圧縮（長くなった会話の要約）などの分はそこに残らないため、実際の使用量より少なく出ます。</p>
+      <p>金額は API の定価に換算した目安です。定額プランの請求額ではありません。割合は処理トークンの割合です。Claude Code は応答の記録だけを数えます。会話の圧縮（長くなった会話の要約）などの分はそこに残らないため、実際の使用量より少なく出ます。「全期間」では、残らない分の目安を「合計」の下に出します。</p>
       <p>Codex は公開ソースをもとに作り、実物の記録ではまだ確かめていません。0.153.0 より前の版の記録と、圧縮された記録（.jsonl.zst）は数えません。標準以外の速さ（Fast、Ultrafast、Flex）も標準の単価で計算するため、使った分の金額は実際とずれます。</p>
       <p id="updated"></p>
     </footer>

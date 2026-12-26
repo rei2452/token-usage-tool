@@ -229,6 +229,17 @@ function renderTotals(report) {
   }));
 }
 
+function renderUnrecorded({ unrecorded }) {
+  const line = byId("unrecorded");
+  line.hidden = !unrecorded;
+  if (!unrecorded) return;
+  const missing = unrecorded.sessions_without_totals;
+  line.textContent = `応答の記録にない分の目安（Claude Code。合計には含めていません）：約${
+    shortNumber.format(unrecorded.tokens)}トークン、${money(unrecorded)}。比べられたのは、Claude Code の記録にあるトークンの${
+    percent(unrecorded.compared_share)}です。${missing
+    ? `${fullNumber.format(unrecorded.sessions)}セッションのうち${fullNumber.format(missing)}は、比べる累計の記録がなく、入っていません。` : ""}`;
+}
+
 let shares = {};
 
 function renderKinds(report) {
@@ -286,6 +297,7 @@ function render(changed) {
   renderTools(report);
   renderChart(report, changed);
   renderTotals(report);
+  renderUnrecorded(report);
   renderKinds(report);
   renderDetail(report);
   if (changed) enter(byId("detail-rows").children);

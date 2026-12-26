@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from tokenusage.readers.base import (
+    EARLIEST_MS,
+    LATEST_MS,
+    MAX_COUNT,
     ReadResult,
     count,
     find_files,
@@ -15,12 +19,14 @@ from tokenusage.readers.base import (
     mapping,
     parse_object,
     text,
+    time_before,
     timestamp_ms,
 )
-from tokenusage.records import UNKNOWN_MODEL, UsageRecord
+from tokenusage.records import UNKNOWN_MODEL, SessionTotal, UsageRecord
 
 TOOL = "claude-code"
 SYNTHETIC_MODEL = "<synthetic>"
+TOTAL_FIELDS = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens")
 
 
 def default_root() -> Path:
@@ -41,8 +47,14 @@ class ClaudeCodeReader:
     def read(self, path: Path, offset: int) -> ReadResult:
         result = ReadResult(next_offset=offset)
         for line, position in iter_lines(path, offset):
-            complete = position != result.next_offset
+            start = result.next_offset  # この行の先頭
+            complete = position != start
             result.next_offset = position
+            if b'"cost-state"' in line:
+                total = _session_total(path, start, line)
+                if total is not None:
+                    result.totals.append(total)
+                    continue
             # 記録のほとんどは応答でない行なので、JSON として読む前に落とす
             if b'"assistant"' not in line:
                 continue
@@ -58,6 +70,50 @@ class ClaudeCodeReader:
             elif complete:
                 result.broken.append(position)
         return result
+
+
+def _session_total(path: Path, start: int, line: bytes) -> SessionTotal | None:
+    """セッションの累計の行。目安にだけ使うので、使えない行は壊れた行に数えず None にする。"""
+    row = parse_object(line)
+    if row is None or row.get("type") != "cost-state":
+        return None
+    try:
+        if row["modelUsage"] is None:
+            return None
+        models = [mapping(usage) for usage in mapping(row["modelUsage"]).values()]
+        tokens = sum(count(usage[name]) for usage in models for name in TOTAL_FIELDS)
+        cost = _dollars(row["totalCostUSD"])
+        start_ms = _milliseconds(row["startTime"])
+        session_id = text(row["sessionId"])
+    except (KeyError, ValueError):
+        return None
+    when = time_before(path, start)
+    if not session_id or when is None:
+        return None
+    return SessionTotal(
+        tool=TOOL,
+        session_id=session_id,
+        start_ms=start_ms,
+        timestamp_ms=when,
+        tokens=tokens,
+        cost_usd=None if row.get("hasUnknownModelCost") else cost,
+    )
+
+
+def _milliseconds(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError("時刻として使えない値です")
+    if not EARLIEST_MS <= value <= LATEST_MS:
+        raise ValueError("時刻として使えない値です")
+    return value
+
+
+def _dollars(value: object) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ValueError("金額として使えない値です")
+    if not (math.isfinite(value) and 0 <= value <= MAX_COUNT):
+        raise ValueError("金額として使えない値です")
+    return float(value)
 
 
 def _is_response(row: dict[str, Any]) -> bool:

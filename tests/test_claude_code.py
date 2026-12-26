@@ -9,7 +9,7 @@ from typing import Any
 from unittest import mock
 
 import support
-from support import claude_row, dump, write
+from support import claude_row, dump, jst, ms, total_row, write
 from tokenusage.collect import CollectResult, collect
 from tokenusage.readers import claude_code
 from tokenusage.readers.base import iter_lines
@@ -315,6 +315,114 @@ class ClaudeCodeCollectTest(support.TempDirTestCase):
         self.assertEqual(self.collect(), CollectResult(files_read=1, broken_lines=1))
         self.assertEqual(self.store.broken_lines(), {"claude-code": 1})
         self.assertEqual([r.output_tokens for r in self.records()], [5])
+
+    def totals(self) -> list[tuple[str, int, int, float | None]]:
+        """累計を、セッション、時刻（2026-12-23T01:00Z からの秒数）、トークン、金額で返す。"""
+        first = ms(jst("2026-12-23T10:00:00"))
+        return [
+            (t.session_id, (t.timestamp_ms - first) // 1000, t.tokens, t.cost_usd)
+            for t in self.store.session_totals(FAR_FUTURE)
+        ]
+
+    def test_session_totals_take_the_time_of_the_line_before(self) -> None:
+        late = claude_row("late", at="2026-12-23T01:00:09.000Z", output_tokens=5)
+        near = {"type": "user", "timestamp": "2026-12-23T01:00:07.000Z"}
+        write(self.log, dump(late, near, {"type": "mode"}, total_row(100, 1.5)))
+        self.assertEqual(self.collect(), CollectResult(files_read=1))
+        self.assertEqual(self.totals(), [("session-1", 7, 100, 1.5)])
+        self.assertEqual([r.output_tokens for r in self.records()], [5])
+
+    def test_session_totals_read_later_get_the_same_time(self) -> None:
+        filler = {"type": "user", "text": "x" * 200_000}  # 後ろから読む大きさより長い
+        write(self.log, dump(claude_row(output_tokens=5), filler))
+        self.collect()
+        support.append(self.log, dump(total_row(100, 1.5)))
+        self.collect()
+        self.assertEqual(self.totals(), [("session-1", 0, 100, 1.5)])
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("DELETE FROM files")
+        self.collect()
+        self.assertEqual(self.totals(), [("session-1", 0, 100, 1.5)])
+
+    def test_larger_session_total_at_the_same_time_wins(self) -> None:
+        for rows in ((total_row(100, 1), total_row(90, 2)), (total_row(90, 2), total_row(100, 1))):
+            with self.subTest(rows[0]["totalCostUSD"]):
+                self.store = Store(self.tmp / f"{rows[0]['totalCostUSD']}.db")
+                write(self.log, dump(claude_row(output_tokens=5), *rows))
+                self.collect()
+                self.assertEqual(self.totals(), [("session-1", 0, 100, 1.0)])
+
+    def test_session_total_keeps_when_its_count_started(self) -> None:
+        start = ms(jst("2026-12-23T09:59:00"))
+        write(self.log, dump(claude_row(), total_row(90), total_row(100, startTime=start)))
+        self.collect()
+        self.assertEqual([t.start_ms for t in self.store.session_totals(FAR_FUTURE)], [start])
+
+    def test_same_session_total_keeps_the_later_start_in_any_order(self) -> None:
+        early, late = (ms(jst(f"2026-12-23T09:{minute}:00")) for minute in (10, 50))
+        for number, starts in enumerate(((early, late), (late, early))):
+            with self.subTest(number):
+                self.store = Store(self.tmp / f"start-{number}.db")
+                write(self.log, dump(claude_row(), *(total_row(startTime=at) for at in starts)))
+                self.collect()
+                totals = self.store.session_totals(FAR_FUTURE)
+                self.assertEqual([total.start_ms for total in totals], [late])
+
+    def test_unusable_session_totals_are_skipped_and_not_broken(self) -> None:
+        negative = total_row()["modelUsage"]["claude-opus-5-6"] | {"inputTokens": -1}
+        odd = [
+            total_row(modelUsage=None),
+            total_row(modelUsage={"m": {"input": 1}}),
+            total_row(modelUsage={"m": negative}),
+            total_row(cost=None),
+            total_row(cost="1"),
+            total_row(cost=True),
+            total_row(cost=-1),
+            total_row(cost=float("nan")),
+            total_row(cost=float("inf")),
+            total_row(sessionId=""),
+            total_row(sessionId=[]),
+            total_row(startTime=None),
+            total_row(startTime=True),
+            total_row(startTime="2026-12-01T00:00:00Z"),
+            total_row(startTime=1_796_050_800),  # 秒
+            total_row(startTime=10**20),
+        ]
+        without_model, without_start = total_row(), total_row()
+        del without_model["modelUsage"], without_start["startTime"]
+        odd += [without_model, without_start]
+        write(self.log, dump(claude_row(output_tokens=5), *odd) + b'{"cost-state"\n')
+        write(self.root / "no-time.jsonl", dump(total_row()))
+        self.assertEqual(self.collect(), CollectResult(files_read=2))
+        self.assertEqual(self.totals(), [])
+        self.assertEqual([r.output_tokens for r in self.records()], [5])
+
+    def test_session_total_with_an_unknown_price_has_no_cost(self) -> None:
+        write(self.log, dump(claude_row(), total_row(100, 1.5, hasUnknownModelCost=True)))
+        self.collect()
+        self.assertEqual(self.totals(), [("session-1", 0, 100, None)])
+
+    def test_response_that_mentions_session_totals_is_still_counted(self) -> None:
+        row = claude_row(output_tokens=5) | {"note": "cost-state"}
+        write(self.log, dump(row))
+        self.collect()
+        self.assertEqual([r.output_tokens for r in self.records()], [5])
+
+    def test_database_made_before_session_totals_were_stored_is_read_again_once(self) -> None:
+        gone = write(self.root / "gone.jsonl", dump(claude_row("gone", output_tokens=7)))
+        write(self.log, dump(claude_row(output_tokens=5), total_row(100, 1.5)))
+        self.collect()
+        before = self.records()
+        with closing(sqlite3.connect(self.database)) as connection:
+            connection.execute("DROP TABLE session_totals")
+        gone.unlink()
+        self.store = Store(self.database)
+        self.assertEqual(self.records(), before)  # 消えた記録の分も残る
+        self.assertEqual(self.collect(), CollectResult(files_read=1))
+        self.assertEqual(self.totals(), [("session-1", 0, 100, 1.5)])
+        self.assertEqual(self.records(), before)
+        self.store = Store(self.database)
+        self.assertEqual(self.collect().files_read, 0)
 
     def test_values_that_cannot_be_saved_skip_only_that_row(self) -> None:
         odd_rows = {

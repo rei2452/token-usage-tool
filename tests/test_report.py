@@ -8,7 +8,7 @@ from typing import Any
 import support
 from support import JST, jst, ms
 from tokenusage.pricing import PriceTable
-from tokenusage.records import UsageRecord
+from tokenusage.records import SessionTotal, UsageRecord
 from tokenusage.report import bucket_starts, build_report
 from tokenusage.store import Store
 
@@ -26,6 +26,7 @@ class ReportTest(support.TempDirTestCase):
         self,
         at: datetime,
         *,
+        tool: str = "claude-code",
         model: str = "claude-opus-5-6",
         session: str = "s1",
         fresh: int = 0,
@@ -37,7 +38,7 @@ class ReportTest(support.TempDirTestCase):
     ) -> None:
         self.saved += 1
         usage = UsageRecord(
-            "claude-code", f"k{self.saved}", ms(at), session, model,
+            tool, f"k{self.saved}", ms(at), session, model,
             fresh, read, write_5m, write_1h, output, thinking,
         )  # fmt: skip
         self.store.save(self.tmp / "log", [usage], 0)
@@ -155,6 +156,100 @@ class ReportTest(support.TempDirTestCase):
         self.add(jst("2026-01-01T00:00:00"), output=1)  # 期間の外でも「記録あり」
         self.assertEqual(statuses()["claude-code"], "ok")
         self.assertEqual(self.report("24h")["totals"]["cost_usd"], 0)
+
+    def add_total(
+        self, at: datetime, tokens: int, cost: float | None, start: datetime | None = None
+    ) -> None:
+        start_ms = 0 if start is None else ms(start)
+        total = SessionTotal("claude-code", "s1", start_ms, ms(at), tokens, cost)
+        self.store.save(self.tmp / "log", [], 0, totals=[total])
+
+    def unrecorded(self) -> tuple[int, float | None, int]:
+        gap = self.report("all")["unrecorded"]
+        cost = gap["cost_usd"]
+        return gap["tokens"], None if cost is None else round(cost, 6), gap["unpriced_tokens"]
+
+    def test_unrecorded_is_only_the_intervals_where_the_total_is_larger(self) -> None:
+        # 出力 1,000,000 トークンの単価から、応答1トークンの金額を出す
+        self.add(NOW - timedelta(days=9), session="price", output=1_000_000)
+        each = self.report("all")["totals"]["cost_usd"] / 1e6
+        cases: dict[str, tuple[list[tuple[int, float]], tuple[int, float]]] = {
+            # 応答は、1つ目の区間に100、2つ目の区間に100（終わりの時刻ちょうど）
+            "larger": ([(130, 5), (250, 9)], (50, 9 - 200 * each)),
+            "same": ([(100, 5), (200, 9)], (0, 0)),
+            "smaller": ([(40, 5), (90, 9)], (0, 0)),
+            "smaller does not cancel larger": ([(130, 5), (131, 6)], (30, 5 - 100 * each)),
+            "total went down": ([(130, 5), (10, 1)], (30, 5 - 100 * each)),
+        }
+        hour = timedelta(hours=1)
+        for number, (name, (totals, expected)) in enumerate(cases.items()):
+            with self.subTest(name):
+                self.store = Store(self.tmp / f"{number}.db")
+                self.add(NOW - 5 * hour, output=100)
+                self.add(NOW - 2 * hour, output=100)
+                self.add(NOW - hour, output=1000)  # 最後の累計より後なので比べない
+                self.add(NOW - 3 * hour, session="s2", output=1000)  # 累計のないセッション
+                for back, (tokens, cost) in zip((4, 2), totals, strict=True):
+                    self.add_total(NOW - back * hour, tokens, cost)
+                before = self.report("all")
+                self.assertEqual(self.unrecorded(), (expected[0], round(expected[1], 6), 0))
+                gap = before["unrecorded"]
+                self.assertEqual((gap["sessions"], gap["sessions_without_totals"]), (2, 1))
+                # 最後の累計より後と、累計のないセッションの応答は、比べた分に入らない
+                self.assertEqual(gap["compared_share"], 200 / 2200)
+                self.assertEqual(before["totals"]["tokens"], 2200)  # 合計には足さない
+                for period in ("24h", "7d", "30d"):
+                    self.assertIsNone(self.report(period)["unrecorded"])
+
+    def test_unrecorded_ignores_responses_before_the_total_started_counting(self) -> None:
+        hour = timedelta(hours=1)
+        self.add(NOW - 5 * hour, output=1000)
+        self.add(NOW - 4 * hour, output=10)  # 数え始めた時刻ちょうど
+        self.add(NOW - 3 * hour, output=10)
+        self.add_total(NOW - 2 * hour, 50, 1.0, start=NOW - 4 * hour)
+        self.add_total(NOW - hour, 60, 2.0, start=NOW - 4 * hour)
+        self.assertEqual(self.unrecorded()[0], 40)
+        self.assertEqual(self.report("all")["unrecorded"]["compared_share"], 20 / 1020)
+        # 累計の時刻より後に数え始めた累計が0なら、比べる分がない
+        self.store = Store(self.tmp / "late.db")
+        self.add(NOW - 5 * hour, output=1000)
+        self.add_total(NOW - 5 * hour, 0, 0.0, start=NOW - 2 * hour)
+        self.assertEqual(self.unrecorded(), (0, 0, 0))
+        # 数え始める前の応答は、2つ目以降の区間でも比べない
+        self.add(NOW - 3 * hour, output=100)
+        self.add(NOW - hour, output=10)
+        self.add_total(NOW, 50, 1.0, start=NOW - 2 * hour)
+        self.assertEqual(self.unrecorded()[0], 40)
+
+    def test_compared_share_counts_only_tools_with_totals(self) -> None:
+        self.add(NOW - timedelta(hours=2), output=30)
+        self.add(NOW - timedelta(hours=2), output=70, session="")
+        self.add(NOW - timedelta(hours=2), output=900, tool="codex", model="gpt-5.5")
+        self.add_total(NOW - timedelta(hours=1), 30, 1.0)
+        self.assertEqual(self.report("all")["unrecorded"]["compared_share"], 0.3)
+
+    def test_unrecorded_cost_never_cancels_other_intervals(self) -> None:
+        hour = timedelta(hours=1)
+        self.add(NOW - 5 * hour, output=1_000_000)
+        self.add_total(NOW - 4 * hour, 1_000_100, 1.0)  # 金額は応答の行の方が多い
+        self.assertEqual(self.unrecorded(), (100, 0, 0))
+        self.add_total(NOW - 3 * hour, 1_000_150, 3.0)
+        self.assertEqual(self.unrecorded(), (150, 2.0, 0))
+
+    def test_unrecorded_without_a_known_price_has_only_tokens(self) -> None:
+        self.add(NOW - timedelta(hours=3), output=10, model="new-model")
+        self.add_total(NOW - timedelta(hours=2), 30, 1.0)
+        self.assertEqual(self.unrecorded(), (20, None, 20))
+        self.add_total(NOW - timedelta(hours=1), 35, 3.0)
+        self.assertEqual(self.unrecorded(), (25, 2.0, 20))
+        self.add_total(NOW, 40, None)
+        self.assertEqual(self.unrecorded(), (30, 2.0, 25))
+
+    def test_unrecorded_needs_a_total_before_the_cutoff(self) -> None:
+        self.add(NOW, output=10)
+        self.assertIsNone(self.report("all")["unrecorded"])
+        self.add_total(NOW + timedelta(seconds=1), 30, 1.0)
+        self.assertIsNone(self.report("all")["unrecorded"])
 
     def test_empty_store(self) -> None:
         report = self.report("all")

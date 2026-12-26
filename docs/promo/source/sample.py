@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from tokenusage.collect import collect  # noqa: E402
 from tokenusage.pricing import PriceTable  # noqa: E402
-from tokenusage.readers.claude_code import ClaudeCodeReader  # noqa: E402
+from tokenusage.readers.claude_code import TOTAL_FIELDS, ClaudeCodeReader  # noqa: E402
 from tokenusage.readers.codex import CodexReader  # noqa: E402
 from tokenusage.report import PERIODS, build_report  # noqa: E402
 from tokenusage.server import Handler, UsageServer, UsageService  # noqa: E402
@@ -53,6 +53,11 @@ LAST_DAY = [
     ("claude", datetime(2026, 12, 24, 18, 30, tzinfo=JST), 65, OPUS),
 ]
 Session = tuple[str, datetime, int, str]
+# 累計の行の TOTAL_FIELDS と同じ順番
+USAGE_FIELDS = (
+    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens",
+)  # fmt: skip
+PRICE_NAMES = ("input", "cache_read", "cache_write_1h", "output")
 
 
 def sessions(dice: random.Random) -> Iterator[Session]:
@@ -132,6 +137,26 @@ def codex_row(
     return {"type": "token_usage_record", "timestamp": at, "payload": payload}
 
 
+def total_row(session: str, model: str, rows: list[dict[str, Any]], missing: int) -> dict[str, Any]:
+    """セッションの累計の行。応答の行にない missing トークン（キャッシュの読み取り）を足す。"""
+    prices = json.loads((ROOT / "config/pricing.json").read_text(encoding="utf-8"))["models"]
+    base, cost = prices[model], missing * prices[model]["cache_read"]
+    counts = [0, missing, 0, 0]
+    for row in rows:
+        used = [row["message"]["usage"][name] for name in USAGE_FIELDS]
+        counts = [total + n for total, n in zip(counts, used, strict=True)]
+        long = base.get("long_context")
+        price = long if long and sum(used[:3]) > long["over_input_tokens"] else base
+        cost += sum(n * price[name] for n, name in zip(used, PRICE_NAMES, strict=True))
+    return {
+        "type": "cost-state",
+        "sessionId": session,
+        "startTime": round(datetime.fromisoformat(rows[0]["timestamp"]).timestamp() * 1000),
+        "totalCostUSD": cost / 1e6,
+        "modelUsage": {model: dict(zip(TOTAL_FIELDS, counts, strict=True))},
+    }
+
+
 def write_records(folder: Path) -> None:
     dice = random.Random(20261224)  # noqa: S311  見本の数字を作るだけで、秘密には使わない
     for number, (tool, start, count, model) in enumerate(sessions(dice)):
@@ -143,6 +168,8 @@ def write_records(folder: Path) -> None:
             make(name, model, i, at, use)
             for i, (at, use) in enumerate(responses(dice, start, count))
         ]
+        if tool == "claude" and number % 9:  # 累計のない、比べられないセッションも残す
+            rows.append(total_row(name, model, rows, 40_000 * (number % 4)))
         path = folder / place / f"{name}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
@@ -195,14 +222,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", type=Path)
     parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--strict", action="store_true", help="本物の画面と同じ許可のまま出す")
     options = parser.parse_args()
     reports = sample_reports()
     if options.json:
         options.json.write_text(json.dumps(reports, ensure_ascii=False), encoding="utf-8")
         return
     server = SampleServer(options.port, SampleService(reports))
-    server.RequestHandlerClass = SampleHandler
-    print(f"http://127.0.0.1:{options.port}/", flush=True)
+    if not options.strict:
+        server.RequestHandlerClass = SampleHandler
+    print(f"http://127.0.0.1:{server.server_port}/", flush=True)
     server.serve_forever()
 
 

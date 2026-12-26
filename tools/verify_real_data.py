@@ -3,7 +3,7 @@
 使い方：python tools/verify_real_data.py
 記録は読むだけ。本体側の保存先は一時フォルダなので data/usage.db には触れない。
 検算の側は本体の部品を使わず、全行を JSON として読み直す。
-どちらも応答の行だけを足すので、応答の行に残らない使用量は、セッションの累計の行と比べて参考に出す。
+応答の行に残らない使用量の目安（全期間の unrecorded）も、累計の行から別に計算して突き合わせる。
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime, timedelta
-from itertools import pairwise
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +29,8 @@ from tokenusage.report import PERIODS, build_report  # noqa: E402
 from tokenusage.store import Store  # noqa: E402
 
 Row = dict[str, Any]
-# セッションごとの、累計の行。直前までの行のいちばん遅い時刻、トークン数、金額
-Totals = dict[str, list[tuple[str, int, float]]]
+# セッションごとの、累計の行。時刻ごとに、トークン数、金額（わからなければ None）、数え始めた時刻
+Totals = dict[str, dict[datetime, tuple[int, float | None, datetime]]]
 TOTAL_FIELDS = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens")
 
 
@@ -40,7 +40,7 @@ def read_rows(root: Path) -> tuple[list[Row], Totals, int]:
     session_totals: Totals = {}
     unreadable = 0
     for path in root.rglob("*.jsonl"):
-        latest = ""  # 累計の行には時刻がないので、その前の行の時刻で代える
+        latest = None  # 累計の行には書いた時刻がないので、その前の行の時刻で代える
         for line in path.read_bytes().split(b"\n"):
             try:
                 row = json.loads(line)
@@ -48,17 +48,23 @@ def read_rows(root: Path) -> tuple[list[Row], Totals, int]:
                 continue
             if not isinstance(row, dict):
                 continue
-            timestamp = row.get("timestamp")
-            if isinstance(timestamp, str):
-                latest = max(latest, timestamp)
+            if isinstance(row.get("timestamp"), str):
+                with suppress(ValueError):
+                    latest = when(row)
             if row.get("type") == "cost-state":
                 try:
                     models = row["modelUsage"].values()
-                    tokens = sum(usage[name] for usage in models for name in TOTAL_FIELDS)
-                    total = (latest, tokens, float(row["totalCostUSD"]))
-                    session_totals.setdefault(row["sessionId"], []).append(total)
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    unreadable += 1  # 参考に出すだけなので、形が変わっても検算は続ける
+                    tokens = sum(usage[name] or 0 for usage in models for name in TOTAL_FIELDS)
+                    cost = float(row["totalCostUSD"])
+                    begin = datetime.fromtimestamp(row["startTime"] / 1000, UTC)
+                    total = (tokens, None if row.get("hasUnknownModelCost") else cost, begin)
+                    group = session_totals.setdefault(row["sessionId"], {})
+                    if latest is None:
+                        raise ValueError("前に時刻のある行がない")
+                    if latest not in group or total_rank(total) > total_rank(group[latest]):
+                        group[latest] = total
+                except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError):
+                    unreadable += 1  # 本体も飛ばす行。数だけ出す
             if row.get("type") != "assistant":
                 continue
             message = row["message"]
@@ -77,6 +83,11 @@ def rank(row: Row) -> tuple[int, float]:
     return row["message"]["usage"]["output_tokens"], -when(row).timestamp()
 
 
+def total_rank(total: tuple[int, float | None, datetime]) -> tuple[int, float, datetime]:
+    tokens, cost, begin = total
+    return tokens, -1 if cost is None else cost, begin
+
+
 def when(row: Row) -> datetime:
     return datetime.fromisoformat(row["timestamp"]).astimezone()
 
@@ -84,7 +95,7 @@ def when(row: Row) -> datetime:
 def simple_totals(rows: list[Row]) -> dict[str, float]:
     models = json.loads((ROOT / "config/pricing.json").read_text(encoding="utf-8"))["models"]
     out: dict[str, float] = dict.fromkeys(
-        ("tokens", "read", "write", "fresh", "output", "thinking", "cost", "savings"), 0
+        ("tokens", "read", "write", "fresh", "output", "thinking", "cost", "savings", "unpriced"), 0
     )
     sessions = set()
     for row in rows:
@@ -103,6 +114,7 @@ def simple_totals(rows: list[Row]) -> dict[str, float]:
         name = row["message"]["model"]
         price = models.get(name) or models.get(name[:-9])
         if price is None:
+            out["unpriced"] += fresh + read + write + output
             continue
         factor = price["fast_multiplier"] if usage.get("speed") == "fast" else 1
         long = price.get("long_context")
@@ -144,41 +156,74 @@ def differing_groups(items: dict[str, Row], rows: list[Row], names: list[str]) -
     return different
 
 
-def print_unrecorded(rows: list[Row], session_totals: Totals, unreadable: int) -> None:
-    """続く2つの累計の間ごとに、累計の増え方と応答の行の合計を比べ、参考として出す。
-
-    累計も全部を含むとは限らないので、差があっても失敗にはしない。
-    """
+def simple_unrecorded(
+    rows: list[Row], session_totals: Totals, end: datetime
+) -> dict[str, float | None] | None:
+    """累計で区切った区間ごとに応答の行の合計と比べ、累計の方が多い分を足す。区間の数も表示する。"""
     by_session: dict[str, list[Row]] = {}
     for row in rows:
-        by_session.setdefault(row.get("sessionId") or "", []).append(row)
-    groups: dict[str, list[tuple[float, float, float, float]]] = {
-        "累計の方が多い": [],
-        "同じ": [],
-        "応答の行の方が多い": [],
+        if row.get("sessionId"):
+            by_session.setdefault(row["sessionId"], []).append(row)
+    usable = {
+        session: sorted((at, *total) for at, total in group.items() if at <= end)
+        for session, group in session_totals.items()
     }
-    for session, totals in session_totals.items():
-        for (start, tokens, cost), (end, next_tokens, next_cost) in pairwise(totals):
-            if not "" < start < end:
-                continue  # 間に時刻のある行がなく、比べられない
-            inside = [row for row in by_session.get(session, []) if start < row["timestamp"] <= end]
+    usable = {session: totals for session, totals in usable.items() if totals}
+    if not usable:
+        return None
+    missing, unpriced, dollars, priced = 0, 0, 0.0, False
+    first = 0  # 多ければ、最初の区間の始まりの決め方が合っていない
+    moved = sum(len({begin for *_, begin in totals}) > 1 for totals in usable.values())
+    compared = 0
+    sizes = {"累計の方が多い": 0, "同じ": 0, "応答の行の方が多い": 0}
+    for session, totals in usable.items():
+        begin = totals[0][3]
+        start, tokens, cost = begin - timedelta(microseconds=1), 0, None
+        for index, (at, next_tokens, next_cost, _) in enumerate(totals):
+            if index == 0 and next_cost is not None:
+                cost = 0.0  # 始まりは0から数える
+            inside = [
+                row
+                for row in by_session.get(session, [])
+                if start < when(row) <= at and when(row) >= begin
+            ]
             counted = simple_totals(inside)
-            grown = next_tokens - tokens
-            name = "累計の方が多い" if grown > counted["tokens"] else "応答の行の方が多い"
-            groups["同じ" if grown == counted["tokens"] else name].append(
-                (grown, counted["tokens"], next_cost - cost, counted["cost"])
-            )
-    print("参考：セッションの累計の行と、応答の行の比較（差があっても失敗にしない）")
-    for name, group in groups.items():
-        total, counted_total, dollars, counted_dollars = (
-            sum(item[i] for item in group) for i in range(4)
-        )
-        print(
-            f"  {name}: {len(group)} 区間。累計 {total:,} トークン ${dollars:,.2f}、"
-            f"応答の行 {counted_total:,} トークン ${counted_dollars:,.2f}"
-        )
-    print(f"  読めない累計の行: {unreadable} 件")
-    print(f"  sessionId のない応答: {sum(not row.get('sessionId') for row in rows)} 件")
+            compared += int(counted["tokens"])
+            gap = next_tokens - tokens - int(counted["tokens"])
+            if gap > 0:
+                sizes["累計の方が多い"] += 1
+                missing += gap
+                if next_cost is None or cost is None or counted["unpriced"]:
+                    unpriced += gap
+                else:
+                    priced = True
+                    dollars += max(0, next_cost - cost - counted["cost"])
+            else:
+                first += index == 0 and gap < 0
+                sizes["応答の行の方が多い" if gap else "同じ"] += 1
+            start, tokens, cost = at, next_tokens, next_cost
+    print("  累計で区切った区間: " + "、".join(f"{name} {n}" for name, n in sizes.items()))
+    print(f"  うち、最初の区間で応答の行の方が多いセッション: {first}")
+    print(f"  数え始めた時刻が途中で変わったセッション: {moved}")
+    everything = simple_totals(rows)["tokens"]
+    return {
+        "tokens": missing,
+        "cost_usd": dollars if priced or not missing else None,
+        "unpriced_tokens": unpriced,
+        "compared_share": compared / everything if everything else 0,
+        "sessions": len(by_session),
+        "sessions_without_totals": len(by_session.keys() - usable.keys()),
+    }
+
+
+def same_unrecorded(actual: dict[str, Any] | None, expected: dict[str, Any] | None) -> bool:
+    if actual is None or expected is None:
+        return actual is expected
+    if (actual["cost_usd"] is None) != (expected["cost_usd"] is None):
+        return False
+    return actual.keys() == expected.keys() and same(
+        actual, {name: value or 0 for name, value in expected.items()}
+    )
 
 
 def main() -> int:
@@ -237,7 +282,17 @@ def main() -> int:
                 print(f"  検算: {expected}")
             if report["unpriced_models"]:
                 print(f"  単価が未登録: {report['unpriced_models']}")
-        print_unrecorded(rows, session_totals, unreadable)
+            if period != "all":
+                failed |= report["unrecorded"] is not None  # 全期間でだけ出す
+                continue
+            gap = simple_unrecorded(chosen, session_totals, end)
+            agreed = same_unrecorded(report["unrecorded"], gap)
+            failed |= not agreed
+            print(f"  応答の記録にない分の目安は検算と{'同じ' if agreed else '違う'} {gap}")
+            if not agreed:
+                print(f"  本体: {report['unrecorded']}")
+        print(f"読めない累計の行: {unreadable} 件")
+        print(f"sessionId のない応答: {sum(not row.get('sessionId') for row in rows)} 件")
     return int(failed)
 
 

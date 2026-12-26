@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from tokenusage.pricing import PriceTable
-from tokenusage.records import UsageRecord
+from tokenusage.records import SessionTotal, UsageRecord
 from tokenusage.store import Store
 
 PERIOD_DAYS = {"7d": 7, "30d": 30}
@@ -63,6 +63,65 @@ class Tally:
         }
 
 
+class Unrecorded:
+    """ツールが記録した累計と応答の差から、応答の記録にない使用量の目安を出す。
+
+    累計が数え始めた時刻から、累計の時刻で区切り、累計の方が多い区間の差だけを足す。応答の方が
+    多い区間でほかの区間の抜けを打ち消さないよう、セッション全体ではなく区間ごとに比べる。
+    """
+
+    def __init__(self, totals: list[SessionTotal]) -> None:
+        self._totals: dict[tuple[str, str], list[SessionTotal]] = {}
+        for total in totals:
+            self._totals.setdefault((total.tool, total.session_id), []).append(total)
+        self._ends = {
+            key: [total.timestamp_ms for total in group] for key, group in self._totals.items()
+        }
+        self._recorded = {key: [Tally() for _ in group] for key, group in self._totals.items()}
+        self._tools = {tool for tool, _ in self._totals}
+        self._response_tokens = 0  # 比べたかどうかによらない、累計を記録するツールの応答の量
+        self._compared_tokens = 0
+
+    def add(self, record: UsageRecord, prices: PriceTable) -> None:
+        if record.tool in self._tools:
+            self._response_tokens += record.total_tokens
+        key = (record.tool, record.session_id)
+        ends = self._ends.get(key, [])
+        if ends and record.timestamp_ms < self._totals[key][0].start_ms:
+            return  # 累計が数え始める前の応答は、どの区間でも比べられない
+        index = bisect_left(ends, record.timestamp_ms)
+        if index < len(ends):  # 最後の累計より後の応答は比べられない
+            self._recorded[key][index].add(record, prices)
+            self._compared_tokens += record.total_tokens
+
+    def summary(self, sessions: set[tuple[str, str]]) -> dict[str, Any] | None:
+        """sessions は応答のあったセッション。累計が1つもなければ None。"""
+        if not self._totals:
+            return None
+        gap = Tally()
+        for key, group in self._totals.items():
+            tokens, cost = 0, 0.0 if group[0].cost_usd is not None else None
+            for total, recorded in zip(group, self._recorded[key], strict=True):
+                missing = total.tokens - tokens - recorded.tokens
+                if missing > 0:
+                    gap.tokens += missing
+                    if total.cost_usd is None or cost is None or recorded.unpriced_tokens:
+                        gap.unpriced_tokens += missing
+                    else:
+                        gap.priced = True
+                        gap.cost_usd += max(0.0, total.cost_usd - cost - recorded.cost_usd)
+                tokens, cost = total.tokens, total.cost_usd
+        comparable = {key for key in sessions if key[0] in self._tools}
+        return {
+            "tokens": gap.tokens,
+            "cost_usd": gap.cost_usd if gap.priced or not gap.tokens else None,
+            "unpriced_tokens": gap.unpriced_tokens,
+            "compared_share": _share(self._compared_tokens, self._response_tokens),
+            "sessions": len(comparable),
+            "sessions_without_totals": len(comparable - self._totals.keys()),
+        }
+
+
 def _share(part: int, whole: int) -> float:
     return part / whole if whole else 0.0
 
@@ -111,12 +170,15 @@ def build_report(
     by_model: dict[tuple[str, str], Tally] = {}
     by_time = [Tally() for _ in starts]
     series = {tool: [0] * len(starts) for tool, _ in TOOLS}
+    # 区切りの途中の累計は期間に分けられないので、全期間のときだけ比べる
+    unrecorded = Unrecorded(store.session_totals(now_ms) if period == "all" else [])
     for record in store.records(start_ms[0], now_ms):
         slot = bisect_right(start_ms, record.timestamp_ms) - 1
         series[record.tool][slot] += record.total_tokens
         model = by_model.setdefault((record.tool, record.model), Tally())
         for tally in (total, by_tool[record.tool], model, by_time[slot]):
             tally.add(record, prices)
+        unrecorded.add(record, prices)
 
     recorded = store.tools()
     broken = store.broken_lines()
@@ -137,6 +199,8 @@ def build_report(
             # 金額と同じく、単価がひとつもわからないときは null
             "savings_usd": total.savings_usd if total.priced or not total.tokens else None,
         },
+        # 応答の記録にない分の目安。totals には含めない。比べられないときは null
+        "unrecorded": unrecorded.summary(total.sessions),
         "kinds": _kinds(total),
         "tools": [
             {

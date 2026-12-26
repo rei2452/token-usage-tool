@@ -1,4 +1,4 @@
-"""読み取り、保存、集計が共通で使う、1回の応答ぶんの使用量。"""
+"""読み取り、保存、集計が共通で使う、使用量の形。"""
 
 from __future__ import annotations
 
@@ -37,3 +37,15 @@ class UsageRecord:
     def total_tokens(self) -> int:
         """処理トークン。思考は出力に含まれるので足さない。"""
         return self.prompt_tokens + self.output_tokens
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTotal:
+    """ツールが記録した、start_ms から timestamp_ms までのセッションの累計。"""
+
+    tool: str
+    session_id: str
+    start_ms: int
+    timestamp_ms: int
+    tokens: int
+    cost_usd: float | None  # 金額のわからないモデルを含むときは None

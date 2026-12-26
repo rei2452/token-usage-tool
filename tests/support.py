@@ -66,6 +66,19 @@ def claude_row(
     }
 
 
+def total_row(tokens: int = 4, cost: object = 0.5, **changes: Any) -> dict[str, Any]:
+    """Claude Code が書く、セッションの累計の行。入っている時刻は、数え始めた時刻だけ。"""
+    usage = {
+        "inputTokens": 1,
+        "cacheReadInputTokens": tokens - 3,
+        "cacheCreationInputTokens": 1,
+        "outputTokens": 1,
+    }
+    row = {"type": "cost-state", "sessionId": "session-1", "totalCostUSD": cost}
+    row["startTime"] = ms(jst("2026-12-01T00:00:00"))
+    return row | {"modelUsage": {"claude-opus-5-6": usage}} | changes
+
+
 def dump(*rows: dict[str, Any]) -> bytes:
     return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
 

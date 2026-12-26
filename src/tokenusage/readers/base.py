@@ -10,10 +10,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from tokenusage.records import UsageRecord
+from tokenusage.records import SessionTotal, UsageRecord
 
 # 1回の応答ではあり得ない量。SQLite に入らない巨大な数もここで止める
 MAX_COUNT = 10**12
+# 後ろから読むときに、最初に読む大きさ
+TAIL_BYTES = 1 << 16
 # 読み取る対象のツールがどれもなかった頃の時刻と、遠い未来の時刻は、時計の狂いか壊れた記録とみなす
 EARLIEST_MS = round(datetime(2020, 1, 1, tzinfo=UTC).timestamp() * 1000)
 LATEST_MS = round(datetime(2100, 1, 1, tzinfo=UTC).timestamp() * 1000)
@@ -25,6 +27,7 @@ class ReadResult:
 
     next_offset: int
     records: list[UsageRecord] = field(default_factory=list)
+    totals: list[SessionTotal] = field(default_factory=list)
     broken: list[int] = field(default_factory=list)
 
 
@@ -72,6 +75,25 @@ def iter_lines(path: Path, offset: int) -> Iterator[tuple[bytes, int]]:
                 return
             offset += len(line)
             yield line, offset
+
+
+def time_before(path: Path, end: int) -> int | None:
+    """end より前にある、いちばん近い時刻のある行の時刻。後ろから、見つかるまで広げて読む。"""
+    size = TAIL_BYTES
+    with path.open("rb") as file:
+        while True:
+            start = max(0, end - size)
+            file.seek(start)
+            lines = file.read(end - start).split(b"\n")
+            # 途中から読んだときの最初の行は、欠けているかもしれないので使わない
+            for line in reversed(lines[1:] if start else lines):
+                row = parse_object(line) if b'"timestamp"' in line else None
+                when = None if row is None else timestamp_ms(row.get("timestamp"))
+                if when is not None:
+                    return when
+            if not start:
+                return None
+            size *= 4
 
 
 def parse_object(line: bytes) -> dict[str, Any] | None:

@@ -30,7 +30,7 @@ def collect(store: Store, readers: Iterable[Reader]) -> CollectResult:
                 result.files_failed += 1
                 continue
             broken = [(reader.tool, position) for position in read.broken]
-            store.save(path, read.records, read.next_offset, broken)
+            store.save(path, read.records, read.next_offset, broken, read.totals)
             result.files_read += 1
             result.broken_lines += len(read.broken)
     return result

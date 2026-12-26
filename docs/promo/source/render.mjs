@@ -7,6 +7,7 @@
 //   node render.mjs shot 書き先.png URL 幅 高さ     ページを1枚撮る
 
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,11 @@ const SCENES = "http://127.0.0.1:47846/scenes.html";
 const SIZE = 1080;
 const FPS = 30;
 const PAGES = 4; // 同時に動かす Chrome の数
+const START_MS = 30000; // Chrome の起動とページの読み込みを待つ上限
+const CLOSE_MS = 5000;
+const REMOVE = { recursive: true, force: true, maxRetries: 10, retryDelay: 200 };
+
+process.once("SIGINT", () => process.exit(130)); // Ctrl+C でも、"exit" の後始末を通す
 
 export async function openPage(url, width, height) {
   const profile = await mkdtemp(join(tmpdir(), "promo-"));
@@ -23,8 +29,32 @@ export async function openPage(url, width, height) {
     "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars",
     `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
-  const ended = new Promise((resolve) => chrome.once("exit", resolve));
-  process.once("exit", () => chrome.kill()); // 途中で失敗しても、Chrome を残さない
+  const ended = new Promise((resolve) => { chrome.once("exit", resolve); chrome.once("error", resolve); });
+  const sweep = () => { // 途中で終わるときも、Chrome と一時フォルダを残さない
+    chrome.kill();
+    rmSync(profile, REMOVE);
+  };
+  process.once("exit", sweep);
+  const clean = async () => {
+    const timer = setTimeout(() => chrome.kill(), CLOSE_MS); // 返事をしなくなった Chrome も止める
+    await ended;
+    clearTimeout(timer);
+    await rm(profile, REMOVE);
+    process.off("exit", sweep);
+  };
+  const slow = setTimeout(() => chrome.kill(), START_MS); // 止めると、下の待ちはどれも失敗で終わる
+  try {
+    return await connect(chrome, clean, url, width, height);
+  } catch (error) {
+    chrome.kill();
+    await clean();
+    throw error;
+  } finally {
+    clearTimeout(slow);
+  }
+}
+
+async function connect(chrome, clean, url, width, height) {
   const port = await new Promise((resolve, reject) => {
     let text = "";
     chrome.stderr.on("data", (part) => {
@@ -33,6 +63,7 @@ export async function openPage(url, width, height) {
       if (found) resolve(found[1]);
     });
     chrome.once("exit", () => reject(new Error("Chrome が起動できませんでした")));
+    chrome.once("error", () => reject(new Error(`Chrome を起動できません。場所を環境変数 CHROME で指定してください：${CHROME}`)));
   });
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const socket = new WebSocket(targets.find((one) => one.type === "page").webSocketDebuggerUrl);
@@ -42,6 +73,13 @@ export async function openPage(url, width, height) {
   const problems = [];
   let count = 0;
   let loaded;
+  let failed;
+  socket.onclose = () => {
+    const error = new Error("Chrome が途中で終わりました");
+    for (const { reject } of waiting.values()) reject(error);
+    waiting.clear();
+    failed?.(error);
+  };
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.id) {
@@ -51,9 +89,12 @@ export async function openPage(url, width, height) {
       else resolve(message.result);
     } else if (message.method === "Page.loadEventFired") loaded();
     else if (message.method === "Runtime.exceptionThrown") problems.push(message.params.exceptionDetails.exception?.description);
-    else if (message.method === "Log.entryAdded") problems.push(`${message.params.entry.level} ${message.params.entry.text}`);
+    else if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") {
+      problems.push(message.params.args.map((one) => one.description ?? one.value).join(" "));
+    } else if (message.method === "Log.entryAdded") problems.push(`${message.params.entry.level} ${message.params.entry.text}`);
   };
   const send = (method, params = {}) => new Promise((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) throw new Error("Chrome が途中で終わりました");
     waiting.set(++count, { resolve, reject });
     socket.send(JSON.stringify({ id: count, method, params }));
   });
@@ -66,21 +107,24 @@ export async function openPage(url, width, height) {
     (await send("Page.captureScreenshot", { format, quality })).data, "base64");
   const close = async () => {
     send("Browser.close").catch(() => {}); // 返事が届く前に終わることがあるので、返事は待たない
-    await ended;
-    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await clean();
   };
+  /* ページを開き、読み込みが終わるまで待つ */
+  const visit = async (method, params) => {
+    const ready = new Promise((resolve, reject) => { loaded = resolve; failed = reject; });
+    await Promise.all([ready, send(method, params)]);
+  };
+  const reload = () => visit("Page.reload");
 
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Log.enable");
   await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 700 });
-  const ready = new Promise((resolve) => { loaded = resolve; });
   // 画面の動きの途中を写さないように、動きを減らす設定で開く
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-  await send("Page.navigate", { url });
-  await ready;
+  await visit("Page.navigate", { url });
   await run("document.fonts.ready.then(() => new Promise((done) => setTimeout(done, 400)))");
-  return { send, run, picture, close, problems };
+  return { send, run, reload, picture, close, problems };
 }
 
 function encode(options, target) {
